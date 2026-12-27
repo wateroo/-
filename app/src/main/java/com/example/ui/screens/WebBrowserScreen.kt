@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.remote.DiscuzHttpClient
 import com.example.data.remote.DiscuzScripts
@@ -199,6 +201,24 @@ fun WebBrowserScreen(
                 contentDescription = "分享链接到电脑",
                 onClick = { onShareLink(pageTitle, currentUrl) },
             )
+            if (initialUrl.contains("logging", ignoreCase = true) || initialUrl.contains("mod=logging", ignoreCase = true)) {
+                Spacer(Modifier.width(4.dp))
+                TextButton(
+                    onClick = {
+                        CookieManager.getInstance().flush()
+                        onSessionUpdated()
+                        onBack()
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text(
+                        text = "完成并返回",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = glass.inkPrimary,
+                    )
+                }
+            }
         }
 
         if (isLoading && progress in 1..99) {
@@ -308,7 +328,8 @@ fun WebBrowserScreen(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
-                                url?.let { currentUrl = it }
+                                val u = url.orEmpty()
+                                u.let { currentUrl = it }
                                 view?.title?.takeIf { it.isNotBlank() }?.let { pageTitle = it }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
@@ -320,6 +341,26 @@ fun WebBrowserScreen(
                                     ),
                                     null,
                                 )
+
+                                // Automatic login completion detection & return to app
+                                if (initialUrl.contains("logging", ignoreCase = true) &&
+                                    !u.contains("logging", ignoreCase = true) &&
+                                    (u.contains("forum.php") || u.contains("home.php") || u.contains("mod=space"))) {
+                                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                        onSessionUpdated()
+                                        onBack()
+                                    }, 700L)
+                                } else {
+                                    view?.evaluateJavascript("(document.body && document.body.innerText) || ''") { res ->
+                                        val text = res.orEmpty()
+                                        if (text.contains("欢迎您") || text.contains("登录成功") || text.contains("成功登录")) {
+                                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                                onSessionUpdated()
+                                                onBack()
+                                            }, 800L)
+                                        }
+                                    }
+                                }
                             }
                         }
 
