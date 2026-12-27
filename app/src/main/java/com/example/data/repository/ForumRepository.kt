@@ -46,7 +46,7 @@ class ForumRepository(
     fun observeIsBookmarked(url: String): Flow<Boolean> = dao.observeIsBookmarked(url)
 
     suspend fun loadFeed(tab: FeedTab, page: Int): LoadResult<ThreadListPayload> =
-        engine.fetchThreadList(DiscuzUrls.feedUrl(tab, page))
+        engine.fetchGuideFeed(tab, page)
 
     suspend fun loadBoardFeed(fid: String, page: Int): LoadResult<ThreadListPayload> =
         engine.fetchBoardThreadList(fid, page)

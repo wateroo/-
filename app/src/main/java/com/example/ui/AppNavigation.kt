@@ -188,11 +188,16 @@ fun EnshanApp(viewModel: MainViewModel) {
                     is AppRoute.BoardFeed -> {
                         BoardFeedScreen(
                             state = boardFeedState,
+                            fontSizePercent = preferences.fontSizePercent,
+                            enhanceWebCss = preferences.enhanceWebCss,
                             onBack = viewModel::popRoute,
                             onRefresh = viewModel::refreshBoardFeed,
                             onLoadMore = viewModel::loadMoreBoardFeed,
                             onToggleBookmark = viewModel::toggleCurrentBoardBookmark,
                             onOpenThread = viewModel::openThread,
+                            onOpenThreadById = { tid, title ->
+                                viewModel.openThreadById(tid, title.ifBlank { "帖子 #$tid" }, route.name)
+                            },
                             onOpenWeb = { url -> viewModel.openWeb(url, route.name) },
                         )
                     }
@@ -302,9 +307,18 @@ private fun HomeTabContent(
 
             "boards" -> BoardsScreen(
                 state = boardsState,
+                fontSizePercent = preferences.fontSizePercent,
+                enhanceWebCss = preferences.enhanceWebCss,
                 onSync = { viewModel.syncBoards(silent = false) },
                 onTogglePin = viewModel::toggleBoardPin,
                 onOpenBoard = viewModel::openBoard,
+                onOpenBoardById = { fid, name ->
+                    viewModel.openBoardById(fid, name.ifBlank { "板块 #$fid" })
+                },
+                onOpenThreadById = { tid, title ->
+                    viewModel.openThreadById(tid, title.ifBlank { "帖子 #$tid" })
+                },
+                onBoardsExtracted = viewModel::saveExtractedBoards,
                 onOpenWeb = { url -> viewModel.openWeb(url, "论坛板块") },
             )
 

@@ -6,16 +6,23 @@ import com.example.data.model.FeedTab
 object DiscuzUrls {
     const val BASE_ORIGIN = "https://www.right.com.cn"
     const val FORUM_BASE = "$BASE_ORIGIN/forum/"
-    const val FORUM_HOME = "${FORUM_BASE}forum.php?mobile=2"
-    const val BOARD_LIST_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=2"
+    const val FORUM_HOME = "${FORUM_BASE}forum.php"
+    const val BOARD_LIST_URL = "$BASE_ORIGIN/"
+    const val BOARD_LIST_LEGACY_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=2"
     const val BOARD_LIST_SIMPLE_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=1"
     const val BOARD_LIST_DESKTOP_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=no"
+    const val MOBILE_API_FORUM_INDEX = "${FORUM_BASE}api/mobile/index.php?version=4&module=forumindex"
     const val LOGIN_URL = "${FORUM_BASE}member.php?mod=logging&action=login&mobile=2"
     const val NOTICE_URL = "${FORUM_BASE}home.php?mod=space&do=notice&mobile=2"
     const val MY_THREADS_URL = "${FORUM_BASE}home.php?mod=space&do=thread&view=me&mobile=2"
     const val MY_FAVORITES_URL = "${FORUM_BASE}home.php?mod=space&do=favorite&view=me&mobile=2"
     const val MY_PROFILE_URL = "${FORUM_BASE}home.php?mod=space&do=profile&mycenter=1&mobile=2"
     const val SEARCH_WEB_URL = "${FORUM_BASE}search.php?mod=forum&mobile=2"
+
+    fun canonicalFeedUrl(tab: FeedTab, page: Int = 1): String {
+        val safePage = page.coerceAtLeast(1)
+        return "${FORUM_BASE}forum.php?mod=guide&view=${tab.key}&page=$safePage"
+    }
 
     fun feedUrl(tab: FeedTab, page: Int = 1): String {
         val safePage = page.coerceAtLeast(1)
@@ -101,6 +108,14 @@ object DiscuzUrls {
     fun canonicalThreadUrl(tid: String): String =
         "${FORUM_BASE}forum.php?mod=viewthread&tid=${Uri.encode(tid)}"
 
-    fun canonicalBoardUrl(fid: String): String =
-        "${FORUM_BASE}forum.php?mod=forumdisplay&fid=${Uri.encode(fid)}"
+    fun canonicalThreadPageUrl(tid: String, page: Int = 1, authorId: String? = null): String {
+        val safePage = page.coerceAtLeast(1)
+        val authorParam = if (!authorId.isNullOrBlank()) "&authorid=${Uri.encode(authorId)}" else ""
+        return "${FORUM_BASE}forum.php?mod=viewthread&tid=${Uri.encode(tid)}&page=$safePage$authorParam"
+    }
+
+    fun canonicalBoardUrl(fid: String, page: Int = 1): String {
+        val safePage = page.coerceAtLeast(1)
+        return "${FORUM_BASE}forum.php?mod=forumdisplay&fid=${Uri.encode(fid)}&page=$safePage"
+    }
 }

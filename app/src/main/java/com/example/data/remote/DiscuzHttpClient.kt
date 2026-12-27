@@ -162,15 +162,18 @@ object DiscuzHttpClient {
                 .header("User-Agent", ua)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
-                .header("Referer", DiscuzUrls.FORUM_BASE)
                 .header("Upgrade-Insecure-Requests", "1")
                 .header("Sec-Fetch-Dest", "document")
                 .header("Sec-Fetch-Mode", "navigate")
-                .header("Sec-Fetch-Site", "same-origin")
                 .header("Sec-Fetch-User", "?1")
 
             if (cookieHeader.isNotBlank()) {
-                requestBuilder.header("Cookie", cookieHeader)
+                requestBuilder
+                    .header("Referer", DiscuzUrls.FORUM_BASE)
+                    .header("Sec-Fetch-Site", "same-origin")
+                    .header("Cookie", cookieHeader)
+            } else {
+                requestBuilder.header("Sec-Fetch-Site", "none")
             }
 
             client.newCall(requestBuilder.build()).execute().use { response ->

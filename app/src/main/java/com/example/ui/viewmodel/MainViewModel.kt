@@ -302,10 +302,14 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
 
     fun saveExtractedBoards(boards: List<ForumBoard>) {
         if (boards.isEmpty()) return
+        val prevCount = boardsState.value.boards.size
         viewModelScope.launch {
             repository.saveBoards(boards)
             _boardsSyncState.update {
                 it.copy(isSyncing = false, errorMessage = null, isChallenge = false)
+            }
+            if (prevCount == 0 || boards.size > prevCount) {
+                emitToast("已从网页同步 ${boards.size} 个板块")
             }
         }
     }

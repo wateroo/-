@@ -32,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,7 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ForumBoard
 import com.example.data.remote.DiscuzUrls
+import com.example.ui.components.EmbeddedForumWebView
 import com.example.ui.components.GlassIconButton
+import com.example.ui.components.GlassSegmentedControl
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.components.IosGroupedContainer
 import com.example.ui.components.IosHairlineDivider
@@ -64,14 +67,21 @@ data class BoardsUiState(
 @Composable
 fun BoardsScreen(
     state: BoardsUiState,
+    fontSizePercent: Int = 100,
+    enhanceWebCss: Boolean = true,
     onSync: () -> Unit,
     onTogglePin: (ForumBoard) -> Unit,
     onOpenBoard: (ForumBoard) -> Unit,
+    onOpenBoardById: (fid: String, name: String) -> Unit = { _, _ -> },
+    onOpenThreadById: (tid: String, title: String) -> Unit = { _, _ -> },
+    onBoardsExtracted: (List<ForumBoard>) -> Unit = {},
     onOpenWeb: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val glass = EnshanGlass.palette
     var filterQuery by remember { mutableStateOf("") }
+    // 0 = native directory list, 1 = live embedded themed web view (opened explicitly by user)
+    var displayMode by remember { mutableIntStateOf(0) }
 
     val filtered = remember(state.boards, filterQuery) {
         val q = filterQuery.trim()
@@ -140,12 +150,27 @@ fun BoardsScreen(
                 }
             }
 
-            IosSearchField(
-                value = filterQuery,
-                onValueChange = { filterQuery = it },
-                placeholder = "筛选板块（OpenWrt、软路由、小米）",
-                inputModifier = Modifier.testTag("boards_filter_input"),
+            GlassSegmentedControl(
+                options = listOf(
+                    if (state.boards.isNotEmpty()) "目录 (${state.boards.size})" else "目录",
+                    "网页",
+                ),
+                selectedIndex = displayMode,
+                onSelected = { displayMode = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                tagPrefix = "boards_mode",
             )
+
+            if (displayMode == 0) {
+                IosSearchField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = "筛选板块（OpenWrt、软路由、小米）",
+                    inputModifier = Modifier.testTag("boards_filter_input"),
+                )
+            }
         }
 
         Box(
@@ -154,7 +179,20 @@ fun BoardsScreen(
                 .widthIn(max = 760.dp)
                 .fillMaxWidth(),
         ) {
-            if (state.boards.isEmpty() && !state.isSyncing) {
+            if (displayMode == 1) {
+                EmbeddedForumWebView(
+                    url = DiscuzUrls.BOARD_LIST_URL,
+                    fontSizePercent = fontSizePercent,
+                    enhanceWebCss = enhanceWebCss,
+                    harvestBoards = true,
+                    onBoardsExtracted = onBoardsExtracted,
+                    onOpenBoardLink = onOpenBoardById,
+                    onOpenThreadLink = onOpenThreadById,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 84.dp),
+                )
+            } else if (state.boards.isEmpty() && !state.isSyncing) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -163,17 +201,13 @@ fun BoardsScreen(
                 ) {
                     GlassStatusCard(
                         icon = Icons.Rounded.Forum,
-                        title = if (state.isChallenge) "需完成验证后同步" else "尚未同步板块目录",
+                        title = if (state.isChallenge) "已支持网页直览" else "尚未同步板块目录",
                         subtitle = state.errorMessage
                             ?: "从实时论坛首页提取最新板块结构并缓存至本地。",
-                        primaryActionLabel = if (state.isChallenge) "打开原网页" else "立即同步",
-                        onPrimaryAction = {
-                            if (state.isChallenge) onOpenWeb(DiscuzUrls.BOARD_LIST_URL) else onSync()
-                        },
-                        secondaryActionLabel = if (state.isChallenge) "重试同步" else "原网页浏览",
-                        onSecondaryAction = {
-                            if (state.isChallenge) onSync() else onOpenWeb(DiscuzUrls.BOARD_LIST_URL)
-                        },
+                        primaryActionLabel = "切换网页浏览",
+                        onPrimaryAction = { displayMode = 1 },
+                        secondaryActionLabel = "重试原生同步",
+                        onSecondaryAction = onSync,
                     )
                 }
             } else {

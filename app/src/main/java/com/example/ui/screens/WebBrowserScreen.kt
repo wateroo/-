@@ -7,7 +7,9 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -65,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AccountInfo
 import com.example.data.model.ForumBoard
-import com.example.data.remote.DiscuzHtmlParser
+import com.example.data.remote.DiscuzDomExtractors
 import com.example.data.remote.DiscuzHttpClient
 import com.example.data.remote.DiscuzScripts
 import com.example.data.remote.DiscuzUrls
@@ -74,7 +76,6 @@ import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.theme.EnshanGlass
 import androidx.compose.material.icons.rounded.WifiOff
-import org.json.JSONObject
 
 /**
  * Enhanced persistent-cookie WebView fallback screen for login, CAPTCHA verification,
@@ -106,6 +107,7 @@ fun WebBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var webErrorMessage by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewKey by remember { mutableIntStateOf(0) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var hasReturned by remember { mutableStateOf(false) }
     var pendingReturnRunnable by remember { mutableStateOf<Runnable?>(null) }
@@ -124,14 +126,33 @@ fun WebBrowserScreen(
         }
     }
 
-    val extractDomAccountAndReturn: (WebView?) -> Unit = { wv ->
+    val extractDomAndReturn: (WebView?) -> Unit = { wv ->
         if (!hasReturned) {
-            runCatching { CookieManager.getInstance().flush() }
+            if (DiscuzHttpClient.isWebViewSessionActive()) {
+                runCatching { CookieManager.getInstance().flush() }
+                DiscuzHttpClient.snapshotWebViewCookies(currentUrl)
+            }
             if (wv == null) {
                 finishAndReturn(null)
             } else {
-                wv.evaluateJavascript(EXTRACT_ACCOUNT_JS) { raw ->
-                    finishAndReturn(parseDomAccount(raw))
+                val u = wv.url.orEmpty()
+                val shouldHarvestBoards = DiscuzUrls.isForumHost(u) &&
+                    !u.contains("mod=viewthread", ignoreCase = true) &&
+                    !u.contains("logging", ignoreCase = true)
+                if (shouldHarvestBoards) {
+                    wv.evaluateJavascript(DiscuzDomExtractors.EXTRACT_BOARDS_JS) { rawBoards ->
+                        val boards = DiscuzDomExtractors.parseDomBoards(rawBoards)
+                        if (boards.size >= 3) {
+                            onBoardsExtracted(boards)
+                        }
+                        wv.evaluateJavascript(DiscuzDomExtractors.EXTRACT_ACCOUNT_JS) { rawAcc ->
+                            finishAndReturn(DiscuzDomExtractors.parseDomAccount(rawAcc))
+                        }
+                    }
+                } else {
+                    wv.evaluateJavascript(DiscuzDomExtractors.EXTRACT_ACCOUNT_JS) { raw ->
+                        finishAndReturn(DiscuzDomExtractors.parseDomAccount(raw))
+                    }
                 }
             }
         }
@@ -139,7 +160,7 @@ fun WebBrowserScreen(
 
     val scheduleAutoReturn: (WebView?, Long) -> Unit = { wv, delayMs ->
         if (!hasReturned && pendingReturnRunnable == null) {
-            val r = Runnable { extractDomAccountAndReturn(wv) }
+            val r = Runnable { extractDomAndReturn(wv) }
             pendingReturnRunnable = r
             mainHandler.postDelayed(r, delayMs)
         }
@@ -171,7 +192,7 @@ fun WebBrowserScreen(
         if (wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
-            extractDomAccountAndReturn(wv)
+            extractDomAndReturn(wv)
         }
     }
 
@@ -189,6 +210,7 @@ fun WebBrowserScreen(
         onDispose {
             pendingReturnRunnable?.let(mainHandler::removeCallbacks)
             pendingReturnRunnable = null
+            mainHandler.removeCallbacksAndMessages(null)
             filePathCallback?.onReceiveValue(null)
             filePathCallback = null
             if (DiscuzHttpClient.isWebViewSessionActive()) {
@@ -196,8 +218,10 @@ fun WebBrowserScreen(
                 DiscuzHttpClient.snapshotWebViewCookies(currentUrl)
             }
             webViewRef?.apply {
-                stopLoading()
-                destroy()
+                runCatching { stopLoading() }
+                runCatching { (parent as? ViewGroup)?.removeView(this) }
+                runCatching { removeAllViews() }
+                runCatching { destroy() }
             }
             webViewRef = null
         }
@@ -219,7 +243,7 @@ fun WebBrowserScreen(
             GlassIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "返回",
-                onClick = { extractDomAccountAndReturn(webViewRef) },
+                onClick = { extractDomAndReturn(webViewRef) },
                 modifier = Modifier.testTag("web_close_button"),
             )
             Spacer(Modifier.width(8.dp))
@@ -250,14 +274,16 @@ fun WebBrowserScreen(
                 contentDescription = "分享链接到电脑",
                 onClick = { onShareLink(pageTitle, currentUrl) },
             )
-            if (initialUrl.contains("logging", ignoreCase = true) || initialUrl.contains("mod=logging", ignoreCase = true)) {
+            val isLoginEntry = initialUrl.contains("logging", ignoreCase = true) || initialUrl.contains("mod=logging", ignoreCase = true)
+            val isBoardEntry = initialUrl.contains("forumlist", ignoreCase = true) || titleHint.contains("板块")
+            if (isLoginEntry || isBoardEntry) {
                 Spacer(Modifier.width(4.dp))
                 TextButton(
-                    onClick = { extractDomAccountAndReturn(webViewRef) },
+                    onClick = { extractDomAndReturn(webViewRef) },
                     modifier = Modifier.height(48.dp),
                 ) {
                     Text(
-                        text = "完成并返回",
+                        text = if (isLoginEntry) "完成并返回" else "同步并返回",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = glass.inkPrimary,
@@ -278,6 +304,7 @@ fun WebBrowserScreen(
         }
 
         Box(modifier = Modifier.weight(1f)) {
+            androidx.compose.runtime.key(webViewKey) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -389,22 +416,26 @@ fun WebBrowserScreen(
                                     null,
                                 )
 
-                                // If the user is on the forum board list / home page, harvest boards from the live DOM
-                                if (u.contains("forum.php", ignoreCase = true) &&
-                                    !u.contains("mod=viewthread", ignoreCase = true) &&
-                                    !u.contains("mod=forumdisplay", ignoreCase = true) &&
-                                    !u.contains("logging", ignoreCase = true)
-                                ) {
-                                    view?.evaluateJavascript("document.documentElement.outerHTML") { rawHtml ->
-                                        val html = decodeJsString(rawHtml)
-                                        if (!html.isNullOrBlank()) {
-                                            val (boards, _) = DiscuzHtmlParser.parseBoards(html, u)
+                                // Harvest boards cleanly via compact JS from any forum index/home page (not just URLs containing forum.php)
+                                val harvestFromDom: (WebView?) -> Unit = { targetView ->
+                                    if (!hasReturned &&
+                                        targetView != null &&
+                                        webViewRef === targetView &&
+                                        DiscuzUrls.isForumHost(u) &&
+                                        !u.contains("mod=viewthread", ignoreCase = true) &&
+                                        !u.contains("mod=forumdisplay", ignoreCase = true) &&
+                                        !u.contains("logging", ignoreCase = true)
+                                    ) {
+                                        targetView.evaluateJavascript(DiscuzDomExtractors.EXTRACT_BOARDS_JS) { rawBoards ->
+                                            val boards = DiscuzDomExtractors.parseDomBoards(rawBoards)
                                             if (boards.size >= 3) {
                                                 onBoardsExtracted(boards)
                                             }
                                         }
                                     }
                                 }
+                                harvestFromDom(view)
+                                mainHandler.postDelayed({ harvestFromDom(view) }, 900L)
 
                                 // Automatic login completion detection & return to app
                                 val isLoginFlow = initialUrl.contains("logging", ignoreCase = true)
@@ -415,14 +446,28 @@ fun WebBrowserScreen(
                                     if (leftLoginPage || hasAuthCookie) {
                                         scheduleAutoReturn(view, 700L)
                                     } else {
-                                        view?.evaluateJavascript(EXTRACT_ACCOUNT_JS) { raw ->
-                                            val parsed = parseDomAccount(raw)
+                                        view?.evaluateJavascript(DiscuzDomExtractors.EXTRACT_ACCOUNT_JS) { raw ->
+                                            val parsed = DiscuzDomExtractors.parseDomAccount(raw)
                                             if (parsed?.isLoggedIn == true) {
                                                 scheduleAutoReturn(view, 600L)
                                             }
                                         }
                                     }
                                 }
+                            }
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                mainHandler.removeCallbacksAndMessages(null)
+                                isLoading = false
+                                webErrorMessage = "网页渲染进程已重置，请点击重试或使用外部浏览器打开。"
+                                view?.apply {
+                                    runCatching { (parent as? ViewGroup)?.removeView(this) }
+                                    runCatching { destroy() }
+                                }
+                                webViewRef = null
+                                return true
                             }
                         }
 
@@ -457,6 +502,7 @@ fun WebBrowserScreen(
                     }
                 },
             )
+            }
 
             webErrorMessage?.let { err ->
                 Box(
@@ -478,7 +524,11 @@ fun WebBrowserScreen(
                         secondaryActionLabel = "重试",
                         onSecondaryAction = {
                             webErrorMessage = null
-                            webViewRef?.loadUrl(currentUrl)
+                            if (webViewRef != null) {
+                                webViewRef?.loadUrl(currentUrl)
+                            } else {
+                                webViewKey++
+                            }
                         },
                     )
                 }
@@ -530,83 +580,5 @@ fun WebBrowserScreen(
                 }
             }
         }
-    }
-}
-
-private val EXTRACT_ACCOUNT_JS = """
-(function() {
-  try {
-    var html = document.documentElement ? document.documentElement.innerHTML : '';
-    var text = document.body ? document.body.innerText : '';
-    var uid = '';
-    if (typeof window.discuz_uid !== 'undefined' && String(window.discuz_uid) !== '0') {
-      uid = String(window.discuz_uid);
-    }
-    if (!uid) {
-      var m = html.match(/avatar\.php\?[^"']*uid=(\d+)/i) || html.match(/mod=space[^"']*uid=(\d+)/i) || html.match(/space-uid-(\d+)\.html/i);
-      if (m && m[1] !== '0') uid = m[1];
-    }
-    var invalid = {'登录':1,'注册':1,'退出':1,'空间':1,'我的':1,'个人中心':1,'资料':1,'头像':1,'游客':1,'返回':1,'首页':1};
-    function pick(s) {
-      if (!s) return '';
-      var t = s.replace(/\s+/g, ' ').trim();
-      return (t.length > 0 && t.length <= 32 && !invalid[t]) ? t : '';
-    }
-    var nameEl = document.querySelector('h2.name, .vwmy a, .vwmy, .user_name, .userinfo_name, .myname, .user_title');
-    var username = pick(nameEl ? nameEl.textContent : '');
-    if (!username && typeof window.discuz_username === 'string') {
-      username = pick(window.discuz_username);
-    }
-    if (!username && text) {
-      var wm = text.match(/欢迎您(?:回来)?[，,\s]+([^\s，,！!。]{1,24})/);
-      if (wm) username = pick(wm[1]);
-    }
-    var hasLogout = /action=logout/i.test(html);
-    var loginBanner = /欢迎您|登录成功|成功登录/.test(text);
-    var noticeMatch = html.match(/do=(?:notice|pm)[^>]*>[^<]{0,20}?(\d+)/i);
-    var noticeCount = noticeMatch ? parseInt(noticeMatch[1], 10) || 0 : 0;
-    var avatarEl = document.querySelector('img[src*="avatar.php"]');
-    var avatarUrl = avatarEl ? (avatarEl.currentSrc || avatarEl.src || '') : '';
-    if (!avatarUrl && uid) {
-      avatarUrl = 'https://www.right.com.cn/forum/uc_server/avatar.php?uid=' + uid + '&size=middle';
-    }
-    var loggedIn = Boolean(hasLogout || uid || loginBanner);
-    return JSON.stringify({
-      isLoggedIn: loggedIn,
-      uid: uid,
-      username: username,
-      noticeCount: noticeCount,
-      avatarUrl: avatarUrl
-    });
-  } catch (e) {
-    return JSON.stringify({ isLoggedIn: false });
-  }
-})();
-""".trimIndent()
-
-private fun decodeJsString(rawJsResult: String?): String? {
-    if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return null
-    return try {
-        JSONObject("{\"v\":$rawJsResult}").getString("v")
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun parseDomAccount(rawJsResult: String?): AccountInfo? {
-    val decoded = decodeJsString(rawJsResult) ?: return null
-    return try {
-        val obj = JSONObject(decoded)
-        val loggedIn = obj.optBoolean("isLoggedIn", false)
-        if (!loggedIn) return null
-        AccountInfo(
-            isLoggedIn = true,
-            uid = obj.optString("uid"),
-            username = obj.optString("username"),
-            noticeCount = obj.optInt("noticeCount", 0),
-            avatarUrl = obj.optString("avatarUrl"),
-        )
-    } catch (_: Exception) {
-        null
     }
 }

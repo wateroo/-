@@ -30,7 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -40,7 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ThreadSummary
 import com.example.data.remote.DiscuzUrls
+import com.example.ui.components.EmbeddedForumWebView
 import com.example.ui.components.GlassIconButton
+import com.example.ui.components.GlassSegmentedControl
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.components.IosGroupedContainer
 import com.example.ui.components.IosHairlineDivider
@@ -66,16 +71,20 @@ data class BoardFeedUiState(
 @Composable
 fun BoardFeedScreen(
     state: BoardFeedUiState,
+    fontSizePercent: Int = 100,
+    enhanceWebCss: Boolean = true,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenThread: (ThreadSummary) -> Unit,
+    onOpenThreadById: (tid: String, title: String) -> Unit = { _, _ -> },
     onOpenWeb: (String) -> Unit,
 ) {
     BackHandler { onBack() }
     val glass = EnshanGlass.palette
     val listState = rememberLazyListState()
+    var displayMode by remember(state.fid) { mutableIntStateOf(0) }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -130,7 +139,7 @@ fun BoardFeedScreen(
             GlassIconButton(
                 icon = Icons.Rounded.Language,
                 contentDescription = "在原网页打开板块",
-                onClick = { onOpenWeb(DiscuzUrls.boardUrl(state.fid, 1)) },
+                onClick = { onOpenWeb(DiscuzUrls.canonicalBoardUrl(state.fid, 1)) },
             )
             GlassIconButton(
                 icon = Icons.Rounded.Refresh,
@@ -139,26 +148,47 @@ fun BoardFeedScreen(
             )
         }
 
+        GlassSegmentedControl(
+            options = listOf("列表", "网页"),
+            selectedIndex = displayMode,
+            onSelected = { displayMode = it },
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            tagPrefix = "board_feed_mode",
+        )
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(max = 760.dp)
                 .fillMaxWidth(),
         ) {
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = onRefresh,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                when {
-                    state.isLoading && state.items.isEmpty() -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 32.dp),
-                        ) {
-                            item { ShimmerThreadSkeleton(count = 7) }
+            if (displayMode == 1) {
+                EmbeddedForumWebView(
+                    url = DiscuzUrls.canonicalBoardUrl(state.fid, 1),
+                    fontSizePercent = fontSizePercent,
+                    enhanceWebCss = enhanceWebCss,
+                    harvestBoards = false,
+                    onOpenThreadLink = onOpenThreadById,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when {
+                        state.isLoading && state.items.isEmpty() -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 32.dp),
+                            ) {
+                                item { ShimmerThreadSkeleton(count = 7) }
+                            }
                         }
-                    }
 
                     state.errorMessage != null && state.items.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -234,6 +264,7 @@ fun BoardFeedScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

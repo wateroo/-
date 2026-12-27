@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.FeedTab
 import com.example.data.model.ThreadSummary
+import com.example.data.remote.DiscuzUrls
 import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassSegmentedControl
 import com.example.ui.components.GlassStatusCard
@@ -125,7 +126,7 @@ fun FeedScreen(
                     GlassIconButton(
                         icon = Icons.Rounded.Language,
                         contentDescription = "打开原网页",
-                        onClick = { onOpenWeb("https://www.right.com.cn/forum/forum.php?mod=guide&view=${state.activeTab.key}&mobile=2") },
+                        onClick = { onOpenWeb(DiscuzUrls.canonicalFeedUrl(state.activeTab, 1)) },
                         modifier = Modifier.testTag("feed_web_button"),
                     )
                     GlassIconButton(
@@ -216,7 +217,7 @@ fun FeedScreen(
                                 primaryActionLabel = if (state.isChallenge) "去原网页验证" else "重试",
                                 onPrimaryAction = {
                                     if (state.isChallenge) {
-                                        onOpenWeb(state.errorUrl.ifBlank { "https://www.right.com.cn/forum/forum.php?mobile=2" })
+                                        onOpenWeb(state.errorUrl.ifBlank { DiscuzUrls.BASE_ORIGIN + "/" })
                                     } else {
                                         onRefresh()
                                     }
@@ -226,7 +227,7 @@ fun FeedScreen(
                                     if (state.isChallenge) {
                                         onRefresh()
                                     } else {
-                                        onOpenWeb(state.errorUrl.ifBlank { "https://www.right.com.cn/forum/forum.php?mobile=2" })
+                                        onOpenWeb(state.errorUrl.ifBlank { DiscuzUrls.BASE_ORIGIN + "/" })
                                     }
                                 },
                             )
@@ -287,7 +288,7 @@ fun FeedScreen(
                                         onPrimaryAction = onRefresh,
                                         secondaryActionLabel = "打开原网页",
                                         onSecondaryAction = {
-                                            onOpenWeb("https://www.right.com.cn/forum/forum.php?mobile=2")
+                                            onOpenWeb(DiscuzUrls.BASE_ORIGIN + "/")
                                         },
                                     )
                                 }
