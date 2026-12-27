@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -53,8 +54,7 @@ import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassSegmentedControl
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.components.GlassTagChip
-import com.example.ui.components.IosGroupedContainer
-import com.example.ui.components.IosHairlineDivider
+import com.example.ui.components.IosGroupedListItem
 import com.example.ui.components.IosSearchField
 import com.example.ui.components.IosSectionHeader
 import com.example.ui.theme.EnshanGlass
@@ -186,75 +186,81 @@ fun BookmarksScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp),
                     ) {
-                        item(key = "bookmarks_group") {
+                        item(key = "bookmarks_header") {
                             IosSectionHeader(title = "共 ${filteredBookmarks.size} 项")
-                            IosGroupedContainer {
-                                filteredBookmarks.forEachIndexed { idx, bm ->
-                                    Row(
+                        }
+                        val bmCount = filteredBookmarks.size
+                        itemsIndexed(
+                            items = filteredBookmarks,
+                            key = { _, bm -> bm.url },
+                            contentType = { _, _ -> "bookmark_row" },
+                        ) { idx, bm ->
+                            IosGroupedListItem(
+                                index = idx,
+                                totalCount = bmCount,
+                                dividerStartIndent = 58.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenSavedUrl(bm.url, bm.title, bm.type) }
+                                        .padding(start = 16.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenSavedUrl(bm.url, bm.title, bm.type) }
-                                            .padding(start = 16.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (glass.isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (glass.isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)),
-                                            contentAlignment = Alignment.Center,
+                                        Icon(
+                                            imageVector = if (bm.type == "board") Icons.Rounded.Router else Icons.Rounded.Bookmark,
+                                            contentDescription = null,
+                                            tint = glass.inkPrimary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bm.title,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = glass.inkPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Icon(
-                                                imageVector = if (bm.type == "board") Icons.Rounded.Router else Icons.Rounded.Bookmark,
-                                                contentDescription = null,
-                                                tint = glass.inkPrimary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = bm.title,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = glass.inkPrimary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(Modifier.height(4.dp))
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                GlassTagChip(label = if (bm.type == "board") "板块" else "帖子")
-                                                if (bm.boardName.isNotBlank()) {
-                                                    Text(
-                                                        text = bm.boardName,
-                                                        fontSize = 12.sp,
-                                                        color = glass.inkTertiary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
+                                            GlassTagChip(label = if (bm.type == "board") "板块" else "帖子")
+                                            if (bm.boardName.isNotBlank()) {
                                                 Text(
-                                                    text = timeFormatter.format(Date(bm.savedAt)),
-                                                    fontSize = 11.sp,
-                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    text = bm.boardName,
+                                                    fontSize = 12.sp,
                                                     color = glass.inkTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                        }
-                                        IconButton(onClick = { onRemoveBookmark(bm.url) }) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = "删除收藏",
-                                                tint = glass.inkTertiary,
-                                                modifier = Modifier.size(19.dp),
+                                            Text(
+                                                text = timeFormatter.format(Date(bm.savedAt)),
+                                                fontSize = 11.sp,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = glass.inkTertiary,
                                             )
                                         }
                                     }
-                                    if (idx < filteredBookmarks.lastIndex) {
-                                        IosHairlineDivider(startIndent = 58.dp)
+                                    IconButton(onClick = { onRemoveBookmark(bm.url) }) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "删除收藏",
+                                            tint = glass.inkTertiary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
                                     }
                                 }
                             }
@@ -280,63 +286,69 @@ fun BookmarksScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp),
                     ) {
-                        item(key = "history_group") {
+                        item(key = "history_header") {
                             IosSectionHeader(title = "最近浏览 ${filteredHistory.size} 项")
-                            IosGroupedContainer {
-                                filteredHistory.forEachIndexed { idx, h ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenSavedUrl(h.url, h.title, h.type) }
-                                            .padding(start = 16.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.History,
-                                            contentDescription = null,
-                                            tint = glass.inkTertiary,
-                                            modifier = Modifier.size(20.dp),
+                        }
+                        val historyCount = filteredHistory.size
+                        itemsIndexed(
+                            items = filteredHistory,
+                            key = { _, h -> h.url },
+                            contentType = { _, _ -> "history_row" },
+                        ) { idx, h ->
+                            IosGroupedListItem(
+                                index = idx,
+                                totalCount = historyCount,
+                                dividerStartIndent = 48.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenSavedUrl(h.url, h.title, h.type) }
+                                        .padding(start = 16.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = glass.inkTertiary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = h.title,
+                                            fontSize = 15.sp,
+                                            color = glass.inkPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = h.title,
-                                                fontSize = 15.sp,
-                                                color = glass.inkPrimary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(Modifier.height(4.dp))
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (h.lastFloorLabel.isNotBlank()) {
-                                                    GlassTagChip(
-                                                        label = "读至 P${h.lastPage} ${h.lastFloorLabel}",
-                                                        containerColor = glass.inkPrimary.copy(alpha = 0.08f),
-                                                        contentColor = glass.inkPrimary,
-                                                    )
-                                                }
-                                                Text(
-                                                    text = timeFormatter.format(Date(h.visitedAt)),
-                                                    fontSize = 11.sp,
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    color = glass.inkTertiary,
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (h.lastFloorLabel.isNotBlank()) {
+                                                GlassTagChip(
+                                                    label = "读至 P${h.lastPage} ${h.lastFloorLabel}",
+                                                    containerColor = glass.inkPrimary.copy(alpha = 0.08f),
+                                                    contentColor = glass.inkPrimary,
                                                 )
                                             }
-                                        }
-                                        IconButton(onClick = { onRemoveHistory(h.url) }) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = "删除历史记录",
-                                                tint = glass.inkTertiary,
-                                                modifier = Modifier.size(19.dp),
+                                            Text(
+                                                text = timeFormatter.format(Date(h.visitedAt)),
+                                                fontSize = 11.sp,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = glass.inkTertiary,
                                             )
                                         }
                                     }
-                                    if (idx < filteredHistory.lastIndex) {
-                                        IosHairlineDivider(startIndent = 48.dp)
+                                    IconButton(onClick = { onRemoveHistory(h.url) }) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "删除历史记录",
+                                            tint = glass.inkTertiary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
                                     }
                                 }
                             }

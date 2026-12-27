@@ -40,8 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -97,6 +100,57 @@ fun IosGroupedContainer(
             ),
         content = content,
     )
+}
+
+/**
+ * Virtualization-friendly iOS Inset Grouped row wrapper for direct use inside LazyColumn itemsIndexed.
+ * Rounds only the first/last items and clips only when needed so middle rows scroll with zero clip layers.
+ */
+@Composable
+fun IosGroupedListItem(
+    index: Int,
+    totalCount: Int,
+    dividerStartIndent: Dp = 16.dp,
+    cornerRadius: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val glass = EnshanGlass.palette
+    val isFirst = index == 0
+    val isLast = index >= totalCount - 1
+    val needsRoundClip = isFirst || isLast
+    val shape = remember(isFirst, isLast, cornerRadius) {
+        when {
+            isFirst && isLast -> RoundedCornerShape(cornerRadius)
+            isFirst -> RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
+            isLast -> RoundedCornerShape(bottomStart = cornerRadius, bottomEnd = cornerRadius)
+            else -> RectangleShape
+        }
+    }
+    val bgColor = if (glass.isDark) glass.glassSurface else Color.White
+    val borderColor = if (glass.isDark) Color(0x1FFFFFFF) else Color(0x0D000000)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (needsRoundClip) Modifier.clip(shape) else Modifier)
+            .background(bgColor)
+            .drawBehind {
+                val stroke = 0.5.dp.toPx()
+                drawLine(borderColor, Offset(0f, 0f), Offset(0f, size.height), stroke)
+                drawLine(borderColor, Offset(size.width, 0f), Offset(size.width, size.height), stroke)
+                if (isFirst) {
+                    drawLine(borderColor, Offset(0f, 0f), Offset(size.width, 0f), stroke)
+                }
+                if (isLast) {
+                    drawLine(borderColor, Offset(0f, size.height), Offset(size.width, size.height), stroke)
+                }
+            },
+    ) {
+        content()
+        if (!isLast) {
+            IosHairlineDivider(startIndent = dividerStartIndent)
+        }
+    }
 }
 
 /**

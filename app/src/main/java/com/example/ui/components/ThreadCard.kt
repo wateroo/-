@@ -3,8 +3,6 @@ package com.example.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,7 +31,6 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 /**
  * Clean native iOS Inset Grouped thread row (matches Apple Mail / Apollo / native forum readers).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThreadSummaryRow(
     thread: ThreadSummary,
@@ -49,10 +46,12 @@ fun ThreadSummaryRow(
             .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         if (thread.isPinned || thread.isDigest || thread.boardName.isNotBlank() || thread.categoryTag.isNotBlank()) {
-            FlowRow(
+            Row(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 5.dp),
             ) {
                 if (thread.isPinned) {
                     GlassTagChip(

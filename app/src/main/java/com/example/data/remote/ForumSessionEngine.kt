@@ -9,6 +9,8 @@ import com.example.data.model.ForumBoard
 import com.example.data.model.LoadResult
 import com.example.data.model.ThreadDetail
 import com.example.data.model.ThreadSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class ThreadListPayload(
@@ -99,7 +101,9 @@ class ForumSessionEngine(private val appContext: Context) {
             }
 
             is HttpFetchResult.Success -> {
-                val (payload, isChallenge) = DiscuzHtmlParser.parseThreadList(http.html, http.finalUrl, targetTab)
+                val (payload, isChallenge) = withContext(Dispatchers.Default) {
+                    DiscuzHtmlParser.parseThreadList(http.html, http.finalUrl, targetTab)
+                }
                 when {
                     payload.items.isNotEmpty() && !isChallenge -> LoadResult.Success(payload)
                     isChallenge -> LoadResult.Error(
@@ -113,7 +117,9 @@ class ForumSessionEngine(private val appContext: Context) {
                         isChallenge = false,
                     )
                     else -> {
-                        val titleHint = DiscuzHtmlParser.extractPageTitle(http.html)
+                        val titleHint = withContext(Dispatchers.Default) {
+                            DiscuzHtmlParser.extractPageTitle(http.html)
+                        }
                         val detailMsg = if (titleHint.isNotBlank()) {
                             "当前页面（$titleHint）需要网页验证或与标准列表结构不同，可点击打开原网页查看。"
                         } else {
@@ -164,10 +170,16 @@ class ForumSessionEngine(private val appContext: Context) {
                     lastUrl = http.finalUrl
                     lastStatus = http.httpCode
                     lastHtmlLen = http.html.length
-                    lastTitle = DiscuzHtmlParser.extractPageTitle(http.html)
-                    lastLinkCount = Regex("""mod=forumdisplay|forum-\d+-\d+\.html""", RegexOption.IGNORE_CASE)
-                        .findAll(http.html).count()
-                    val (boards, isChallenge) = DiscuzHtmlParser.parseBoards(http.html, http.finalUrl)
+                    val parsedResult = withContext(Dispatchers.Default) {
+                        val title = DiscuzHtmlParser.extractPageTitle(http.html)
+                        val linkCount = Regex("""mod=forumdisplay|forum-\d+-\d+\.html""", RegexOption.IGNORE_CASE)
+                            .findAll(http.html).count()
+                        val boardsPair = DiscuzHtmlParser.parseBoards(http.html, http.finalUrl)
+                        Triple(title, linkCount, boardsPair)
+                    }
+                    lastTitle = parsedResult.first
+                    lastLinkCount = parsedResult.second
+                    val (boards, isChallenge) = parsedResult.third
                     if (isChallenge && boards.isEmpty()) {
                         val authFlag = if (DiscuzHttpClient.hasDiscuzAuthCookie()) "已登录Cookie" else "无登录Cookie"
                         return LoadResult.Error(
@@ -237,12 +249,14 @@ class ForumSessionEngine(private val appContext: Context) {
                 }
 
                 is HttpFetchResult.Success -> {
-                    val (detail, isChallenge) = DiscuzHtmlParser.parseThreadDetail(
-                        html = http.html,
-                        tid = tid,
-                        baseUrl = http.finalUrl,
-                        isOnlyAuthor = onlyAuthor,
-                    )
+                    val (detail, isChallenge) = withContext(Dispatchers.Default) {
+                        DiscuzHtmlParser.parseThreadDetail(
+                            html = http.html,
+                            tid = tid,
+                            baseUrl = http.finalUrl,
+                            isOnlyAuthor = onlyAuthor,
+                        )
+                    }
                     when {
                         detail.posts.isNotEmpty() && !isChallenge -> return LoadResult.Success(detail)
                         isChallenge -> return LoadResult.Error(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,8 +48,7 @@ import com.example.ui.components.EmbeddedForumWebView
 import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassSegmentedControl
 import com.example.ui.components.GlassStatusCard
-import com.example.ui.components.IosGroupedContainer
-import com.example.ui.components.IosHairlineDivider
+import com.example.ui.components.IosGroupedListItem
 import com.example.ui.components.ShimmerThreadSkeleton
 import com.example.ui.components.ThreadSummaryRow
 import com.example.ui.theme.EnshanGlass
@@ -88,9 +88,10 @@ fun BoardFeedScreen(
 
     val shouldLoadMore by remember {
         derivedStateOf {
-            val total = listState.layoutInfo.totalItemsCount
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 2
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total >= 6 && lastVisible >= total - 4
         }
     }
 
@@ -235,17 +236,20 @@ fun BoardFeedScreen(
                                 bottom = 44.dp,
                             ),
                         ) {
-                            item(key = "board_threads_group") {
-                                IosGroupedContainer {
-                                    state.items.forEachIndexed { idx, thread ->
-                                        ThreadSummaryRow(
-                                            thread = thread,
-                                            onClick = { onOpenThread(thread) },
-                                        )
-                                        if (idx < state.items.lastIndex) {
-                                            IosHairlineDivider()
-                                        }
-                                    }
+                            val totalCount = state.items.size
+                            itemsIndexed(
+                                items = state.items,
+                                key = { _, thread -> thread.tid },
+                                contentType = { _, _ -> "thread_row" },
+                            ) { idx, thread ->
+                                IosGroupedListItem(
+                                    index = idx,
+                                    totalCount = totalCount,
+                                ) {
+                                    ThreadSummaryRow(
+                                        thread = thread,
+                                        onClick = { onOpenThread(thread) },
+                                    )
                                 }
                             }
                             if (state.isLoadingMore) {

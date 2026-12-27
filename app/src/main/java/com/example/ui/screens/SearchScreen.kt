@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,7 +48,7 @@ import com.example.data.remote.DiscuzUrls
 import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.components.IosGroupedContainer
-import com.example.ui.components.IosHairlineDivider
+import com.example.ui.components.IosGroupedListItem
 import com.example.ui.components.IosListRow
 import com.example.ui.components.IosSearchField
 import com.example.ui.components.IosSectionHeader
@@ -250,7 +251,7 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 36.dp),
                     ) {
-                        item(key = "search_results_group") {
+                        item(key = "search_results_header") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -273,16 +274,21 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            IosGroupedContainer {
-                                state.results.forEachIndexed { idx, thread ->
-                                    ThreadSummaryRow(
-                                        thread = thread,
-                                        onClick = { onOpenThread(thread) },
-                                    )
-                                    if (idx < state.results.lastIndex) {
-                                        IosHairlineDivider()
-                                    }
-                                }
+                        }
+                        val totalResults = state.results.size
+                        itemsIndexed(
+                            items = state.results,
+                            key = { _, thread -> thread.tid },
+                            contentType = { _, _ -> "thread_row" },
+                        ) { idx, thread ->
+                            IosGroupedListItem(
+                                index = idx,
+                                totalCount = totalResults,
+                            ) {
+                                ThreadSummaryRow(
+                                    thread = thread,
+                                    onClick = { onOpenThread(thread) },
+                                )
                             }
                         }
                     }
