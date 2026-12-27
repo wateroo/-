@@ -1,0 +1,155 @@
+package com.example.data.repository
+
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.ForumBoardEntity
+import com.example.data.local.ForumDao
+import com.example.data.local.HistoryEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.SearchHistoryEntity
+import com.example.data.model.BookmarkType
+import com.example.data.model.DefaultOpenMode
+import com.example.data.model.FeedTab
+import com.example.data.model.ForumBoard
+import com.example.data.model.LoadResult
+import com.example.data.model.ThemeMode
+import com.example.data.model.ThreadDetail
+import com.example.data.model.UserPreferences
+import com.example.data.remote.DiscuzUrls
+import com.example.data.remote.ForumSessionEngine
+import com.example.data.remote.ThreadListPayload
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class ForumRepository(
+    private val dao: ForumDao,
+    private val prefs: PreferencesRepository,
+    private val engine: ForumSessionEngine,
+) {
+    val preferences: Flow<UserPreferences> = prefs.preferences
+    val bookmarks: Flow<List<BookmarkEntity>> = dao.observeBookmarks()
+    val history: Flow<List<HistoryEntity>> = dao.observeHistory()
+    val searchHistory: Flow<List<SearchHistoryEntity>> = dao.observeSearchHistory()
+    val boards: Flow<List<ForumBoard>> = dao.observeBoards().map { entities ->
+        entities.map {
+            ForumBoard(
+                fid = it.fid,
+                url = it.url,
+                name = it.name,
+                groupName = it.groupName,
+                summary = it.summary,
+                isPinned = it.isPinned,
+                lastSyncedAt = it.lastSyncedAt,
+            )
+        }
+    }
+
+    fun observeIsBookmarked(url: String): Flow<Boolean> = dao.observeIsBookmarked(url)
+
+    suspend fun loadFeed(tab: FeedTab, page: Int): LoadResult<ThreadListPayload> =
+        engine.fetchThreadList(DiscuzUrls.feedUrl(tab, page))
+
+    suspend fun loadBoardFeed(fid: String, page: Int): LoadResult<ThreadListPayload> =
+        engine.fetchThreadList(DiscuzUrls.boardUrl(fid, page))
+
+    suspend fun loadSearch(keyword: String, page: Int): LoadResult<ThreadListPayload> =
+        engine.fetchThreadList(DiscuzUrls.searchUrl(keyword, page))
+
+    suspend fun loadThread(tid: String, page: Int, authorId: String?): LoadResult<ThreadDetail> =
+        engine.fetchThreadDetail(tid, page, authorId)
+
+    suspend fun syncBoards(): LoadResult<List<ForumBoard>> {
+        val result = engine.fetchBoards(DiscuzUrls.FORUM_HOME)
+        if (result is LoadResult.Success && result.data.isNotEmpty()) {
+            val pinnedIds = dao.getPinnedBoardIds().toSet()
+            val entities = result.data.map { board ->
+                ForumBoardEntity(
+                    fid = board.fid,
+                    url = board.url,
+                    name = board.name,
+                    groupName = board.groupName,
+                    summary = board.summary,
+                    isPinned = board.fid in pinnedIds,
+                    lastSyncedAt = board.lastSyncedAt,
+                )
+            }
+            dao.upsertBoards(entities)
+        }
+        return result
+    }
+
+    suspend fun toggleBoardPinned(board: ForumBoard) {
+        dao.setBoardPinned(board.fid, !board.isPinned)
+    }
+
+    suspend fun toggleBookmark(url: String, title: String, type: BookmarkType, boardName: String = ""): Boolean {
+        val exists = dao.isBookmarked(url)
+        return if (exists) {
+            dao.deleteBookmark(url)
+            false
+        } else {
+            dao.upsertBookmark(
+                BookmarkEntity(
+                    url = url,
+                    title = title,
+                    type = type.key,
+                    boardName = boardName,
+                ),
+            )
+            true
+        }
+    }
+
+    suspend fun removeBookmark(url: String) = dao.deleteBookmark(url)
+
+    suspend fun recordHistory(
+        url: String,
+        title: String,
+        type: BookmarkType,
+        boardName: String = "",
+        page: Int = 1,
+    ) {
+        val existing = dao.getHistory(url)
+        dao.upsertHistory(
+            HistoryEntity(
+                url = url,
+                title = title,
+                type = type.key,
+                boardName = boardName.ifBlank { existing?.boardName.orEmpty() },
+                lastPage = page.coerceAtLeast(existing?.lastPage ?: 1),
+                lastFloorIndex = existing?.lastFloorIndex ?: 0,
+                lastFloorLabel = existing?.lastFloorLabel.orEmpty(),
+                visitedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun saveReadingProgress(url: String, page: Int, floorIndex: Int, floorLabel: String) {
+        dao.updateReadingProgress(url, page, floorIndex, floorLabel)
+    }
+
+    suspend fun getReadingProgress(url: String): HistoryEntity? = dao.getHistory(url)
+
+    suspend fun removeHistory(url: String) = dao.deleteHistory(url)
+
+    suspend fun clearHistory() = dao.clearHistory()
+
+    suspend fun saveSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            dao.upsertSearchQuery(SearchHistoryEntity(query = trimmed))
+        }
+    }
+
+    suspend fun removeSearchQuery(query: String) = dao.deleteSearchQuery(query)
+
+    suspend fun clearSearchHistory() = dao.clearSearchHistory()
+
+    suspend fun setThemeMode(mode: ThemeMode) = prefs.setThemeMode(mode)
+    suspend fun setFontSizePercent(percent: Int) = prefs.setFontSizePercent(percent)
+    suspend fun setLineHeightScale(scale: Float) = prefs.setLineHeightScale(scale)
+    suspend fun setDefaultOpenMode(mode: DefaultOpenMode) = prefs.setDefaultOpenMode(mode)
+    suspend fun setEnhanceWebCss(enabled: Boolean) = prefs.setEnhanceWebCss(enabled)
+
+    fun clearSessionCache() = engine.clearSessionCache()
+    fun release() = engine.destroy()
+}

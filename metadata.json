@@ -1,0 +1,6 @@
+{
+  "name": "恩山无线",
+  "description": "恩山无线论坛 (right.com.cn) 混合增强阅读客户端，支持动态板块目录、本地收藏与历史、快捷搜索、夜间模式与字体缩放。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

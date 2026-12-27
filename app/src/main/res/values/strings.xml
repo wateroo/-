@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">恩山无线</string>
+    <string name="nav_explore">探索</string>
+    <string name="nav_boards">板块</string>
+    <string name="nav_library">收藏</string>
+    <string name="nav_profile">我的</string>
+    <string name="tab_hot">热门</string>
+    <string name="tab_new">最新</string>
+    <string name="tab_digest">精华</string>
+    <string name="tab_latest_reply">回复</string>
+    <string name="action_search">搜索</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_back">返回</string>
+    <string name="action_share">分享到电脑</string>
+    <string name="action_copy_link">复制链接</string>
+    <string name="action_open_browser">浏览器打开</string>
+    <string name="action_open_web">原网页</string>
+    <string name="action_only_author">只看楼主</string>
+    <string name="action_show_all">看全部</string>
+    <string name="action_reply">回复</string>
+    <string name="action_bookmark">收藏</string>
+    <string name="action_bookmarked">已收藏</string>
+    <string name="action_settings">阅读设置</string>
+    <string name="action_retry">重试</string>
+    <string name="cd_banner">恩山无线液态玻璃波纹背景</string>
+    <string name="cd_back">返回上一页</string>
+    <string name="cd_close">关闭</string>
+    <string name="cd_pin_board">置顶板块</string>
+    <string name="cd_copy_code">复制代码</string>
+</resources>

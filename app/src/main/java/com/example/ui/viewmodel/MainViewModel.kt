@@ -1,0 +1,584 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.HistoryEntity
+import com.example.data.local.SearchHistoryEntity
+import com.example.data.model.AccountInfo
+import com.example.data.model.BookmarkType
+import com.example.data.model.DefaultOpenMode
+import com.example.data.model.FeedTab
+import com.example.data.model.ForumBoard
+import com.example.data.model.LoadResult
+import com.example.data.model.ThemeMode
+import com.example.data.model.ThreadSummary
+import com.example.data.model.UserPreferences
+import com.example.data.remote.DiscuzUrls
+import com.example.data.repository.ForumRepository
+import com.example.ui.screens.BoardFeedUiState
+import com.example.ui.screens.BoardsUiState
+import com.example.ui.screens.FeedUiState
+import com.example.ui.screens.SearchUiState
+import com.example.ui.screens.ThreadReaderUiState
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed interface AppRoute {
+    data object HomeTabs : AppRoute
+    data class BoardFeed(val fid: String, val name: String) : AppRoute
+    data class ThreadReader(val tid: String, val title: String) : AppRoute
+    data object Search : AppRoute
+    data class WebBrowser(val url: String, val title: String) : AppRoute
+}
+
+class MainViewModel(private val repository: ForumRepository) : ViewModel() {
+
+    val preferences: StateFlow<UserPreferences> = repository.preferences.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = UserPreferences(),
+    )
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val history: StateFlow<List<HistoryEntity>> = repository.history.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val searchHistory: StateFlow<List<SearchHistoryEntity>> = repository.searchHistory.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    private val _selectedTab = MutableStateFlow("explore")
+    val selectedTab: StateFlow<String> = _selectedTab.asStateFlow()
+
+    private val _routeStack = MutableStateFlow<List<AppRoute>>(listOf(AppRoute.HomeTabs))
+    val routeStack: StateFlow<List<AppRoute>> = _routeStack.asStateFlow()
+
+    private val _account = MutableStateFlow(AccountInfo())
+    val account: StateFlow<AccountInfo> = _account.asStateFlow()
+
+    private val _feedState = MutableStateFlow(FeedUiState(isLoading = true))
+    val feedState: StateFlow<FeedUiState> = _feedState.asStateFlow()
+
+    private val _boardsSyncState = MutableStateFlow(BoardsUiState())
+    val boardsState: StateFlow<BoardsUiState> = combine(
+        repository.boards,
+        _boardsSyncState,
+    ) { list, sync ->
+        sync.copy(boards = list)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = BoardsUiState(),
+    )
+
+    private val _boardFeedState = MutableStateFlow(BoardFeedUiState())
+    val boardFeedState: StateFlow<BoardFeedUiState> = _boardFeedState.asStateFlow()
+
+    private val _threadReaderState = MutableStateFlow(ThreadReaderUiState())
+    val threadReaderState: StateFlow<ThreadReaderUiState> = _threadReaderState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    init {
+        loadFeed(FeedTab.HOT, page = 1, isRefresh = false)
+    }
+
+    fun selectTab(tabId: String) {
+        _selectedTab.value = tabId
+        if (tabId == "boards" && boardsState.value.boards.isEmpty() && !boardsState.value.isSyncing) {
+            syncBoards(silent = false)
+        }
+    }
+
+    fun popRoute(): Boolean {
+        val current = _routeStack.value
+        if (current.size <= 1) return false
+        _routeStack.value = current.dropLast(1)
+        return true
+    }
+
+    fun openSearch() {
+        pushRoute(AppRoute.Search)
+    }
+
+    fun openWeb(url: String, title: String = "恩山原网页") {
+        val safeUrl = DiscuzUrls.resolveAbsolute(url).ifBlank { DiscuzUrls.FORUM_HOME }
+        pushRoute(AppRoute.WebBrowser(safeUrl, title))
+    }
+
+    fun openBoard(board: ForumBoard) {
+        openBoardById(board.fid, board.name)
+    }
+
+    fun openBoardById(fid: String, name: String) {
+        pushRoute(AppRoute.BoardFeed(fid = fid, name = name))
+        viewModelScope.launch {
+            val canonical = DiscuzUrls.canonicalBoardUrl(fid)
+            val saved = repository.bookmarks.first().any { it.url == canonical }
+            repository.recordHistory(canonical, name, BookmarkType.BOARD, name)
+            _boardFeedState.value = BoardFeedUiState(
+                fid = fid,
+                boardName = name,
+                isBookmarked = saved,
+                isLoading = true,
+            )
+            fetchBoardFeedPage(fid, page = 1, isRefresh = false)
+        }
+    }
+
+    fun openThread(thread: ThreadSummary) {
+        openThreadById(thread.tid, thread.title, thread.boardName)
+    }
+
+    fun openThreadById(tid: String, title: String, boardName: String = "") {
+        val openMode = preferences.value.defaultOpenMode
+        if (openMode == DefaultOpenMode.WEB) {
+            openWeb(DiscuzUrls.threadUrl(tid, 1, null), title)
+            return
+        }
+        pushRoute(AppRoute.ThreadReader(tid = tid, title = title))
+        viewModelScope.launch {
+            val canonical = DiscuzUrls.canonicalThreadUrl(tid)
+            val savedBookmark = repository.bookmarks.first().any { it.url == canonical }
+            val previousProgress = repository.getReadingProgress(canonical)
+            repository.recordHistory(canonical, title, BookmarkType.THREAD, boardName, page = 1)
+            val hasResume = previousProgress != null &&
+                (previousProgress.lastPage > 1 || previousProgress.lastFloorIndex >= 2)
+            _threadReaderState.value = ThreadReaderUiState(
+                tid = tid,
+                initialTitle = title,
+                isBookmarked = savedBookmark,
+                isLoading = true,
+                currentPage = 1,
+                savedResumePage = previousProgress?.lastPage ?: 1,
+                savedResumeFloorIndex = previousProgress?.lastFloorIndex ?: 0,
+                savedResumeLabel = previousProgress?.lastFloorLabel.orEmpty(),
+                showResumeBanner = hasResume,
+            )
+            fetchThreadPage(tid = tid, page = 1, authorId = null)
+        }
+    }
+
+    fun openSavedUrl(url: String, title: String, type: String) {
+        val tid = DiscuzUrls.extractTid(url)
+        val fid = DiscuzUrls.extractFid(url)
+        when {
+            tid != null -> openThreadById(tid, title)
+            fid != null || type == BookmarkType.BOARD.key && fid != null -> openBoardById(fid, title)
+            else -> openWeb(url, title)
+        }
+    }
+
+    // Feed operations
+    fun selectFeedTab(tab: FeedTab) {
+        if (_feedState.value.activeTab == tab && _feedState.value.items.isNotEmpty()) return
+        loadFeed(tab, page = 1, isRefresh = false)
+    }
+
+    fun refreshFeed() {
+        loadFeed(_feedState.value.activeTab, page = 1, isRefresh = true)
+    }
+
+    fun loadMoreFeed() {
+        val s = _feedState.value
+        if (s.isLoading || s.isLoadingMore || !s.hasNextPage) return
+        loadFeed(s.activeTab, page = s.currentPage + 1, isRefresh = false)
+    }
+
+    private fun loadFeed(tab: FeedTab, page: Int, isRefresh: Boolean) {
+        viewModelScope.launch {
+            _feedState.update {
+                if (page == 1) {
+                    it.copy(
+                        activeTab = tab,
+                        isLoading = !isRefresh && it.activeTab != tab || it.items.isEmpty(),
+                        isRefreshing = isRefresh,
+                        errorMessage = null,
+                        isChallenge = false,
+                    )
+                } else {
+                    it.copy(isLoadingMore = true)
+                }
+            }
+            when (val res = repository.loadFeed(tab, page)) {
+                is LoadResult.Success -> {
+                    val payload = res.data
+                    if (payload.account.isLoggedIn || _account.value.username.isBlank()) {
+                        _account.value = payload.account
+                    }
+                    _feedState.update { prev ->
+                        val merged = if (page == 1) {
+                            payload.items
+                        } else {
+                            (prev.items + payload.items).distinctBy { it.tid }
+                        }
+                        prev.copy(
+                            activeTab = tab,
+                            items = merged,
+                            isLoading = false,
+                            isRefreshing = false,
+                            isLoadingMore = false,
+                            currentPage = page,
+                            hasNextPage = payload.hasNextPage && payload.items.isNotEmpty(),
+                            errorMessage = null,
+                            isChallenge = false,
+                        )
+                    }
+                }
+                is LoadResult.Error -> {
+                    _feedState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            isLoadingMore = false,
+                            errorMessage = res.message,
+                            errorUrl = res.url,
+                            isChallenge = res.isChallenge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Boards operations
+    fun syncBoards(silent: Boolean = false) {
+        viewModelScope.launch {
+            _boardsSyncState.update { it.copy(isSyncing = true, errorMessage = null, isChallenge = false) }
+            when (val res = repository.syncBoards()) {
+                is LoadResult.Success -> {
+                    _boardsSyncState.update {
+                        it.copy(isSyncing = false, errorMessage = null, isChallenge = false)
+                    }
+                    if (!silent) {
+                        val msg = if (res.data.isEmpty()) "未检测到新板块，可打开原网页浏览" else "已同步 ${res.data.size} 个论坛板块"
+                        emitToast(msg)
+                    }
+                }
+                is LoadResult.Error -> {
+                    _boardsSyncState.update {
+                        it.copy(isSyncing = false, errorMessage = res.message, isChallenge = res.isChallenge)
+                    }
+                    if (!silent) emitToast(res.message)
+                }
+            }
+        }
+    }
+
+    fun toggleBoardPin(board: ForumBoard) {
+        viewModelScope.launch {
+            repository.toggleBoardPinned(board)
+            emitToast(if (board.isPinned) "已取消置顶" else "已置顶「${board.name}」")
+        }
+    }
+
+    // Board feed operations
+    fun refreshBoardFeed() {
+        val fid = _boardFeedState.value.fid
+        if (fid.isBlank()) return
+        _boardFeedState.update { it.copy(isRefreshing = true, errorMessage = null) }
+        viewModelScope.launch { fetchBoardFeedPage(fid, 1, isRefresh = true) }
+    }
+
+    fun loadMoreBoardFeed() {
+        val s = _boardFeedState.value
+        if (s.fid.isBlank() || s.isLoading || s.isLoadingMore || !s.hasNextPage) return
+        _boardFeedState.update { it.copy(isLoadingMore = true) }
+        viewModelScope.launch { fetchBoardFeedPage(s.fid, s.currentPage + 1, isRefresh = false) }
+    }
+
+    private suspend fun fetchBoardFeedPage(fid: String, page: Int, isRefresh: Boolean) {
+        when (val res = repository.loadBoardFeed(fid, page)) {
+            is LoadResult.Success -> {
+                val payload = res.data
+                _boardFeedState.update { prev ->
+                    val merged = if (page == 1) payload.items else (prev.items + payload.items).distinctBy { it.tid }
+                    prev.copy(
+                        boardName = prev.boardName.ifBlank { payload.boardTitle },
+                        items = merged,
+                        isLoading = false,
+                        isRefreshing = false,
+                        isLoadingMore = false,
+                        currentPage = page,
+                        hasNextPage = payload.hasNextPage && payload.items.isNotEmpty(),
+                        errorMessage = null,
+                        isChallenge = false,
+                    )
+                }
+            }
+            is LoadResult.Error -> {
+                _boardFeedState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        isLoadingMore = false,
+                        errorMessage = res.message,
+                        isChallenge = res.isChallenge,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleCurrentBoardBookmark() {
+        val s = _boardFeedState.value
+        if (s.fid.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.toggleBookmark(
+                url = DiscuzUrls.canonicalBoardUrl(s.fid),
+                title = s.boardName.ifBlank { "板块 #${s.fid}" },
+                type = BookmarkType.BOARD,
+            )
+            _boardFeedState.update { it.copy(isBookmarked = saved) }
+            emitToast(if (saved) "已收藏板块" else "已取消收藏")
+        }
+    }
+
+    // Thread reader operations
+    fun reloadThread() {
+        val s = _threadReaderState.value
+        if (s.tid.isBlank()) return
+        _threadReaderState.update { it.copy(isLoading = true, errorMessage = null, isChallenge = false) }
+        val authorFilter = if (s.isOnlyAuthor) s.detail?.authorId?.takeIf { it.isNotBlank() } else null
+        viewModelScope.launch { fetchThreadPage(s.tid, s.currentPage, authorFilter) }
+    }
+
+    fun jumpThreadPage(page: Int) {
+        val s = _threadReaderState.value
+        if (s.tid.isBlank()) return
+        val targetPage = page.coerceAtLeast(1)
+        _threadReaderState.update { it.copy(isLoading = true, currentPage = targetPage, showResumeBanner = false) }
+        val authorFilter = if (s.isOnlyAuthor) s.detail?.authorId?.takeIf { it.isNotBlank() } else null
+        viewModelScope.launch { fetchThreadPage(s.tid, targetPage, authorFilter) }
+    }
+
+    fun toggleOnlyAuthor() {
+        val s = _threadReaderState.value
+        val opId = s.detail?.authorId.orEmpty()
+        if (!s.isOnlyAuthor && opId.isBlank()) {
+            emitToast("未获取到楼主信息，可尝试切换原网页")
+            return
+        }
+        val nextOnly = !s.isOnlyAuthor
+        _threadReaderState.update { it.copy(isOnlyAuthor = nextOnly, currentPage = 1, isLoading = true) }
+        viewModelScope.launch {
+            fetchThreadPage(s.tid, 1, if (nextOnly) opId else null)
+        }
+    }
+
+    private suspend fun fetchThreadPage(tid: String, page: Int, authorId: String?) {
+        when (val res = repository.loadThread(tid, page, authorId)) {
+            is LoadResult.Success -> {
+                val detail = res.data
+                repository.recordHistory(
+                    url = detail.canonicalUrl,
+                    title = detail.title,
+                    type = BookmarkType.THREAD,
+                    boardName = detail.boardName,
+                    page = detail.currentPage,
+                )
+                _threadReaderState.update { prev ->
+                    prev.copy(
+                        detail = detail,
+                        isLoading = false,
+                        currentPage = detail.currentPage,
+                        errorMessage = null,
+                        isChallenge = false,
+                    )
+                }
+            }
+            is LoadResult.Error -> {
+                _threadReaderState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = res.message,
+                        isChallenge = res.isChallenge,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleCurrentThreadBookmark() {
+        val s = _threadReaderState.value
+        if (s.tid.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.toggleBookmark(
+                url = DiscuzUrls.canonicalThreadUrl(s.tid),
+                title = s.detail?.title ?: s.initialTitle.ifBlank { "恩山帖子 #${s.tid}" },
+                type = BookmarkType.THREAD,
+                boardName = s.detail?.boardName.orEmpty(),
+            )
+            _threadReaderState.update { it.copy(isBookmarked = saved) }
+            emitToast(if (saved) "已加入本地收藏" else "已取消收藏")
+        }
+    }
+
+    fun saveReadingProgress(page: Int, floorIndex: Int, floorLabel: String) {
+        val tid = _threadReaderState.value.tid
+        if (tid.isBlank()) return
+        viewModelScope.launch {
+            repository.saveReadingProgress(
+                url = DiscuzUrls.canonicalThreadUrl(tid),
+                page = page,
+                floorIndex = floorIndex,
+                floorLabel = floorLabel,
+            )
+        }
+    }
+
+    fun dismissResumeBanner() {
+        _threadReaderState.update { it.copy(showResumeBanner = false) }
+    }
+
+    // Search operations
+    fun updateSearchQuery(query: String) {
+        _searchState.update { it.copy(query = query) }
+    }
+
+    fun submitSearch(rawQuery: String) {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) return
+        viewModelScope.launch {
+            repository.saveSearchQuery(query)
+            _searchState.update {
+                it.copy(query = query, hasSearched = true, isLoading = true, errorMessage = null, isChallenge = false)
+            }
+            when (val res = repository.loadSearch(query, 1)) {
+                is LoadResult.Success -> {
+                    _searchState.update {
+                        it.copy(isLoading = false, results = res.data.items, errorMessage = null)
+                    }
+                }
+                is LoadResult.Error -> {
+                    _searchState.update {
+                        it.copy(isLoading = false, results = emptyList(), errorMessage = res.message, isChallenge = res.isChallenge)
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            repository.clearSearchHistory()
+            emitToast("已清空搜索记录")
+        }
+    }
+
+    // Library operations
+    fun removeBookmark(url: String) {
+        viewModelScope.launch {
+            repository.removeBookmark(url)
+            emitToast("已移出收藏夹")
+        }
+    }
+
+    fun removeHistory(url: String) {
+        viewModelScope.launch { repository.removeHistory(url) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            repository.clearHistory()
+            emitToast("已清空浏览历史")
+        }
+    }
+
+    // Preferences
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun setFontSizePercent(percent: Int) {
+        viewModelScope.launch { repository.setFontSizePercent(percent) }
+    }
+
+    fun setLineHeightScale(scale: Float) {
+        viewModelScope.launch { repository.setLineHeightScale(scale) }
+    }
+
+    fun setDefaultOpenMode(mode: DefaultOpenMode) {
+        viewModelScope.launch { repository.setDefaultOpenMode(mode) }
+    }
+
+    fun setEnhanceWebCss(enabled: Boolean) {
+        viewModelScope.launch { repository.setEnhanceWebCss(enabled) }
+    }
+
+    fun clearCache() {
+        repository.clearSessionCache()
+        emitToast("已清理网页缓存（保留登录态）")
+    }
+
+    fun onWebSessionUpdated() {
+        // Refresh account login state silently from feed
+        viewModelScope.launch {
+            when (val res = repository.loadFeed(_feedState.value.activeTab, 1)) {
+                is LoadResult.Success -> {
+                    _account.value = res.data.account
+                    if (_feedState.value.items.isEmpty()) {
+                        _feedState.update {
+                            it.copy(
+                                items = res.data.items,
+                                isLoading = false,
+                                hasNextPage = res.data.hasNextPage,
+                                errorMessage = null,
+                                isChallenge = false,
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun showToast(message: String) = emitToast(message)
+
+    private fun pushRoute(route: AppRoute) {
+        _routeStack.update { it + route }
+    }
+
+    private fun emitToast(message: String) {
+        _toastEvents.tryEmit(message)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.release()
+    }
+
+    class Factory(private val repository: ForumRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(repository) as T
+        }
+    }
+}

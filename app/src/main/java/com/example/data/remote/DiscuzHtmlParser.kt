@@ -1,0 +1,496 @@
+package com.example.data.remote
+
+import androidx.core.text.HtmlCompat
+import com.example.data.model.AccountInfo
+import com.example.data.model.ForumBoard
+import com.example.data.model.PostBlock
+import com.example.data.model.PostFloor
+import com.example.data.model.ThreadDetail
+import com.example.data.model.ThreadSummary
+
+/**
+ * Pure-Kotlin Discuz! HTML parser for right.com.cn mobile & desktop pages.
+ * Used as the primary fast-path parser alongside OkHttp, before any WebView JS fallback.
+ */
+object DiscuzHtmlParser {
+
+    private val CHALLENGE_REGEX = Regex(
+        "Checking your browser|Attention Required|Verify you are human|人机验证|安全验证|安全检测|访问过于频繁|Just a moment|cf-browser-verification|__jsluid|acw_sc__v2|请开启\\s*JavaScript|正在跳转",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TAG_REGEX = Regex("<[^>]+>", RegexOption.DOT_MATCHES_ALL)
+    private val SCRIPT_STYLE_REGEX = Regex("<(script|style|noscript)[^>]*>.*?</\\1>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ANCHOR_REGEX = Regex("""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val LI_REGEX = Regex("""<li\b[^>]*>(.*?)</li>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val TBODY_REGEX = Regex("""<tbody\b[^>]*id=["'](normalthread_|stickthread_)[^"']*["'][^>]*>(.*?)</tbody>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val DATE_REGEX = Regex("""(\d{4}-\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d+\s*(?:分钟|小时|天|秒)前|昨天|前天|半小时前)""")
+    private val NUM_SPAN_REGEX = Regex("""<(?:span|em)[^>]*class=["'][^"']*(?:num|reply|replies)[^"']*["'][^>]*>(.*?)</(?:span|em)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val IMG_TAG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+    fun isChallengePage(html: String): Boolean {
+        val sample = html.take(4000)
+        return CHALLENGE_REGEX.containsMatchIn(sample)
+    }
+
+    fun extractPageTitle(html: String): String =
+        Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let { cleanText(it).substringBefore(" - ") }
+            .orEmpty()
+
+    fun parseThreadList(html: String, baseUrl: String): Pair<ThreadListPayload, Boolean> {
+        val account = extractAccount(html)
+        val bodyHtml = SCRIPT_STYLE_REGEX.replace(html, "")
+        val seen = HashSet<String>()
+        val items = mutableListOf<ThreadSummary>()
+
+        fun push(summary: ThreadSummary) {
+            if (summary.tid.isBlank() || summary.title.length < 2) return
+            if (!seen.add(summary.tid)) return
+            items.add(summary)
+        }
+
+        // 1. Mobile list rows (<li> containing viewthread/thread- link)
+        for (match in LI_REGEX.findAll(bodyHtml)) {
+            val row = match.groupValues[1]
+            val linkMatch = ANCHOR_REGEX.findAll(row).firstOrNull { a ->
+                val href = a.groupValues[1]
+                href.contains("viewthread") || href.contains("thread-")
+            } ?: continue
+
+            val rawHref = decodeHtml(linkMatch.groupValues[1])
+            val absUrl = resolveUrl(rawHref, baseUrl)
+            val tid = DiscuzUrls.extractTid(absUrl) ?: continue
+
+            val titleHtml = NUM_SPAN_REGEX.replace(linkMatch.groupValues[2], "")
+            val title = cleanText(titleHtml)
+            if (title.length < 2 || title.all { it.isDigit() }) continue
+
+            val numMatch = NUM_SPAN_REGEX.find(row)?.groupValues?.getOrNull(1)
+            val replies = numMatch?.let { cleanText(it).filter(Char::isDigit) }.orEmpty()
+
+            val authorAnchor = ANCHOR_REGEX.findAll(row).firstOrNull { a ->
+                val href = a.groupValues[1]
+                href.contains("mod=space") || href.contains("space-uid")
+            }
+            val author = authorAnchor?.let { cleanText(it.groupValues[2]) }.orEmpty()
+
+            val boardAnchor = ANCHOR_REGEX.findAll(row).firstOrNull { a ->
+                val href = a.groupValues[1]
+                href.contains("forumdisplay") || href.contains("forum-")
+            }
+            val boardName = boardAnchor?.let { cleanText(it.groupValues[2]) }.orEmpty()
+
+            val timeText = DATE_REGEX.find(cleanText(row))?.groupValues?.getOrNull(1).orEmpty()
+            val isPinned = row.contains("icon_top", true) || row.contains("置顶")
+            val isDigest = row.contains("digest", true) || row.contains("精华")
+            val hasImage = row.contains("icon_tu", true) || row.contains("image_s", true)
+
+            push(
+                ThreadSummary(
+                    tid = tid,
+                    url = absUrl,
+                    title = title,
+                    boardName = boardName,
+                    author = author,
+                    timeText = timeText,
+                    replies = replies,
+                    isPinned = isPinned,
+                    isDigest = isDigest,
+                    hasImage = hasImage,
+                ),
+            )
+        }
+
+        // 2. Desktop tbody fallback
+        if (items.isEmpty()) {
+            for (match in TBODY_REGEX.findAll(bodyHtml)) {
+                val isPinned = match.groupValues[1].equals("stickthread_", true)
+                val row = match.groupValues[2]
+                val linkMatch = ANCHOR_REGEX.findAll(row).firstOrNull { a ->
+                    val href = a.groupValues[1]
+                    href.contains("viewthread") || href.contains("thread-")
+                } ?: continue
+                val absUrl = resolveUrl(decodeHtml(linkMatch.groupValues[1]), baseUrl)
+                val tid = DiscuzUrls.extractTid(absUrl) ?: continue
+                val title = cleanText(linkMatch.groupValues[2])
+                if (title.length < 2) continue
+                val author = ANCHOR_REGEX.findAll(row).firstOrNull {
+                    it.groupValues[1].contains("space-uid") || it.groupValues[1].contains("mod=space")
+                }?.let { cleanText(it.groupValues[2]) }.orEmpty()
+                val timeText = DATE_REGEX.find(cleanText(row))?.groupValues?.getOrNull(1).orEmpty()
+                push(
+                    ThreadSummary(
+                        tid = tid,
+                        url = absUrl,
+                        title = title,
+                        author = author,
+                        timeText = timeText,
+                        isPinned = isPinned,
+                        isDigest = row.contains("digest", true),
+                        hasImage = row.contains("image_s", true),
+                    ),
+                )
+            }
+        }
+
+        // 3. Generic anchor fallback for mobile templates not wrapped in <li> or <tbody>
+        if (items.isEmpty()) {
+            for (linkMatch in ANCHOR_REGEX.findAll(bodyHtml)) {
+                val rawHref = linkMatch.groupValues[1]
+                if (!rawHref.contains("viewthread") && !rawHref.contains("thread-")) continue
+                val absUrl = resolveUrl(decodeHtml(rawHref), baseUrl)
+                val tid = DiscuzUrls.extractTid(absUrl) ?: continue
+                val titleHtml = NUM_SPAN_REGEX.replace(linkMatch.groupValues[2], "")
+                val title = cleanText(titleHtml)
+                if (title.length < 4 || title.all { it.isDigit() }) continue
+                push(
+                    ThreadSummary(
+                        tid = tid,
+                        url = absUrl,
+                        title = title,
+                    ),
+                )
+            }
+        }
+
+        val hasNextPage = bodyHtml.contains("class=\"nxt\"", true) ||
+            bodyHtml.contains("class='nxt'", true) ||
+            bodyHtml.contains("下一页")
+        val totalPages = Regex("""/\s*(\d+)\s*页""").find(cleanText(bodyHtml))
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val boardTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)?.groupValues?.getOrNull(1)?.let { cleanText(it).substringBefore(" - ") }.orEmpty()
+        val challenge = isChallengePage(html) && items.isEmpty()
+
+        return Pair(
+            ThreadListPayload(
+                items = items,
+                boardTitle = boardTitle,
+                hasNextPage = hasNextPage,
+                totalPages = totalPages,
+                account = account,
+            ),
+            challenge,
+        )
+    }
+
+    fun parseBoards(html: String, baseUrl: String): Pair<List<ForumBoard>, Boolean> {
+        val bodyHtml = SCRIPT_STYLE_REGEX.replace(html, "")
+        val seen = HashSet<String>()
+        val boards = mutableListOf<ForumBoard>()
+        val now = System.currentTimeMillis()
+
+        // Match group sections <div class="bm ...">
+        val sectionRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\b(?:bm|category|sub_forum)\b[^"']*["'][^>]*>(.*?)</div>\s*(?=<div\b[^>]*class=["'][^"']*\b(?:bm|category)\b|</body>|$)""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val headerRegex = Regex("""<h[23][^>]*>(.*?)</h[23]>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+
+        fun addBoard(href: String, rawLabel: String, group: String) {
+            val absUrl = resolveUrl(decodeHtml(href), baseUrl)
+            val fid = DiscuzUrls.extractFid(absUrl) ?: return
+            if (!seen.add(fid)) return
+            val summary = NUM_SPAN_REGEX.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+            val name = cleanText(NUM_SPAN_REGEX.replace(rawLabel, ""))
+            if (name.length < 2 || name.length > 36) return
+            if (name in setOf("首页", "论坛", "板块", "版块", "更多", "返回")) return
+            boards.add(
+                ForumBoard(
+                    fid = fid,
+                    url = absUrl,
+                    name = name,
+                    groupName = group.ifBlank { "综合版块" },
+                    summary = summary,
+                    lastSyncedAt = now,
+                ),
+            )
+        }
+
+        for (sec in sectionRegex.findAll(bodyHtml)) {
+            val content = sec.groupValues[1]
+            val group = headerRegex.find(content)?.groupValues?.getOrNull(1)
+                ?.let { cleanText(it).replace(">", "").replace("»", "").trim() }
+                ?.takeIf { it.isNotBlank() && it.length <= 24 } ?: "综合版块"
+            for (a in ANCHOR_REGEX.findAll(content)) {
+                val href = a.groupValues[1]
+                if (href.contains("forumdisplay") || href.contains("forum-")) {
+                    addBoard(href, a.groupValues[2], group)
+                }
+            }
+        }
+
+        if (boards.size < 3) {
+            for (a in ANCHOR_REGEX.findAll(bodyHtml)) {
+                val href = a.groupValues[1]
+                if (href.contains("forumdisplay") || href.contains("forum-")) {
+                    addBoard(href, a.groupValues[2], "全部版块")
+                }
+            }
+        }
+
+        val challenge = isChallengePage(html) && boards.isEmpty()
+        return Pair(boards, challenge)
+    }
+
+    fun parseThreadDetail(
+        html: String,
+        tid: String,
+        baseUrl: String,
+        isOnlyAuthor: Boolean,
+    ): Pair<ThreadDetail, Boolean> {
+        val bodyHtml = SCRIPT_STYLE_REGEX.replace(html, "")
+        val rawTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)?.groupValues?.getOrNull(1)?.let { cleanText(it).substringBefore(" - ") }.orEmpty()
+        val subjectMatch = Regex("""id=["']thread_subject["'][^>]*>(.*?)</""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(bodyHtml)?.groupValues?.getOrNull(1)?.let(::cleanText)
+        val threadTitle = subjectMatch?.takeIf { it.isNotBlank() } ?: rawTitle.ifBlank { "恩山帖子 #$tid" }
+
+        val boardAnchor = ANCHOR_REGEX.findAll(bodyHtml).firstOrNull { a ->
+            val href = a.groupValues[1]
+            (href.contains("forumdisplay") || href.contains("forum-")) && cleanText(a.groupValues[2]).length in 2..30
+        }
+        val boardName = boardAnchor?.let { cleanText(it.groupValues[2]) }.orEmpty()
+        val boardUrl = boardAnchor?.let { resolveUrl(decodeHtml(it.groupValues[1]), baseUrl) }.orEmpty()
+
+        val allImages = mutableListOf<String>()
+        val seenImg = HashSet<String>()
+
+        fun registerImage(src: String): String? {
+            val trimmed = decodeHtml(src).trim()
+            if (trimmed.isEmpty()) return null
+            val low = trimmed.lowercase()
+            if (low.contains("smiley") || low.contains("static/image/common") ||
+                low.contains("avatar") || low.contains("none.gif") || low.contains("blank.gif") ||
+                low.startsWith("data:image/gif") || low.startsWith("data:image/svg")
+            ) return null
+            val abs = resolveUrl(trimmed, baseUrl)
+            if (seenImg.add(abs)) allImages.add(abs)
+            return abs
+        }
+
+        // Split posts using Discuz! postmessage blocks
+        val msgRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\b(?:message|t_f)\b[^"']*["'][^>]*>(.*?)</div>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val postIdRegex = Regex("""(?:id=["']postmessage_(\d+)["']|id=["']post_(\d+)["'])""")
+        val postChunks = bodyHtml.split(Regex("""(?=<div[^>]+class=["'][^"']*\bplc\b|<div[^>]+id=["']post_\d+["'])""", RegexOption.IGNORE_CASE))
+            .drop(1)
+
+        val floors = mutableListOf<PostFloor>()
+        var opAuthorId = ""
+
+        postChunks.forEachIndexed { idx, chunk ->
+            val msgMatch = msgRegex.find(chunk) ?: return@forEachIndexed
+            val pid = postIdRegex.find(chunk)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } } ?: "floor_$idx"
+
+            val authorAnchor = ANCHOR_REGEX.findAll(chunk).firstOrNull { a ->
+                val href = a.groupValues[1]
+                (href.contains("mod=space") || href.contains("space-uid")) && cleanText(a.groupValues[2]).isNotBlank()
+            }
+            val author = authorAnchor?.let { cleanText(it.groupValues[2]) } ?: "论坛用户"
+            val uidMatch = authorAnchor?.groupValues?.getOrNull(1)?.let {
+                Regex("""(?:uid=|space-uid-)(\d+)""").find(it)?.groupValues?.getOrNull(1)
+            }.orEmpty()
+            if (idx == 0 && uidMatch.isNotBlank()) opAuthorId = uidMatch
+
+            val timeText = DATE_REGEX.find(cleanText(chunk.take(1200)))?.groupValues?.getOrNull(1).orEmpty()
+            val blocks = parseBlocks(msgMatch.groupValues[1], baseUrl, ::registerImage)
+            if (blocks.isEmpty()) return@forEachIndexed
+
+            floors.add(
+                PostFloor(
+                    pid = pid,
+                    floorLabel = if (idx == 0) "楼主" else "${idx + 1}楼",
+                    author = author,
+                    authorId = uidMatch,
+                    timeText = timeText,
+                    isAuthor = (opAuthorId.isNotBlank() && uidMatch == opAuthorId) || idx == 0,
+                    blocks = blocks,
+                ),
+            )
+        }
+
+        val currentPage = Regex("""<strong[^>]*>(\d+)</strong>""").find(
+            Regex("""class=["']pg["'][^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(bodyHtml)?.groupValues?.getOrNull(1).orEmpty(),
+        )?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+        val totalPages = Regex("""/\s*(\d+)\s*页""").find(cleanText(bodyHtml))
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(currentPage) ?: currentPage
+
+        val replyUrl = ANCHOR_REGEX.findAll(bodyHtml)
+            .firstOrNull { it.groupValues[1].contains("action=reply") }
+            ?.let { resolveUrl(decodeHtml(it.groupValues[1]), baseUrl) }.orEmpty()
+
+        val challenge = isChallengePage(html) && floors.isEmpty()
+
+        return Pair(
+            ThreadDetail(
+                tid = tid,
+                title = threadTitle,
+                canonicalUrl = DiscuzUrls.canonicalThreadUrl(tid),
+                boardName = boardName,
+                boardUrl = boardUrl,
+                authorId = opAuthorId,
+                currentPage = currentPage,
+                totalPages = totalPages,
+                isOnlyAuthor = isOnlyAuthor,
+                posts = floors,
+                replyUrl = replyUrl,
+                allImageUrls = allImages,
+                requiresWebFallback = floors.isEmpty(),
+                fallbackReason = if (floors.isEmpty()) "未检测到标准楼层结构，可一键切换原网页查看" else "",
+            ),
+            challenge,
+        )
+    }
+
+    private fun parseBlocks(
+        messageHtml: String,
+        baseUrl: String,
+        registerImage: (String) -> String?,
+    ): List<PostBlock> {
+        val blocks = mutableListOf<PostBlock>()
+        var remaining = messageHtml
+
+        // Extract code blocks first
+        val codeRegex = Regex("""<(?:pre|code)[^>]*>(.*?)</(?:pre|code)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val tokens = mutableListOf<Pair<String, String>>() // ("html"|"code"|"quote"|"notice", content)
+
+        // Replace special blocks with placeholders
+        val specialMap = mutableMapOf<String, PostBlock>()
+        var counter = 0
+
+        remaining = codeRegex.replace(remaining) { m ->
+            val text = cleanCode(m.groupValues[1])
+            if (text.isBlank()) ""
+            else {
+                val key = "[[ENSHAN_BLOCK_${counter++}]]"
+                specialMap[key] = PostBlock.Code(text)
+                "\n$key\n"
+            }
+        }
+
+        val quoteRegex = Regex("""<blockquote[^>]*>(.*?)</blockquote>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        remaining = quoteRegex.replace(remaining) { m ->
+            val text = cleanText(m.groupValues[1])
+            if (text.isBlank()) ""
+            else {
+                val key = "[[ENSHAN_BLOCK_${counter++}]]"
+                specialMap[key] = PostBlock.Quote(author = "", text = text)
+                "\n$key\n"
+            }
+        }
+
+        val lockedRegex = Regex("""<div[^>]*class=["'][^"']*(?:locked|showhide)[^"']*["'][^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        remaining = lockedRegex.replace(remaining) { m ->
+            val text = cleanText(m.groupValues[1])
+            if (text.isBlank()) ""
+            else {
+                val key = "[[ENSHAN_BLOCK_${counter++}]]"
+                specialMap[key] = PostBlock.Notice(text)
+                "\n$key\n"
+            }
+        }
+
+        remaining = IMG_TAG_REGEX.replace(remaining) { m ->
+            val tag = m.value
+            val src = Regex("""(?:zoomfile|file|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(tag)?.groupValues?.getOrNull(1).orEmpty()
+            val valid = registerImage(src)
+            if (valid != null) {
+                val key = "[[ENSHAN_BLOCK_${counter++}]]"
+                specialMap[key] = PostBlock.Image(valid)
+                "\n$key\n"
+            } else ""
+        }
+
+        // Convert attachment links
+        remaining = ANCHOR_REGEX.replace(remaining) { m ->
+            val href = m.groupValues[1]
+            if (href.contains("mod=attachment")) {
+                val key = "[[ENSHAN_BLOCK_${counter++}]]"
+                specialMap[key] = PostBlock.Attachment(
+                    name = cleanText(m.groupValues[2]).ifBlank { "论坛附件" },
+                    meta = "",
+                    url = resolveUrl(decodeHtml(href), baseUrl),
+                )
+                "\n$key\n"
+            } else {
+                m.groupValues[2]
+            }
+        }
+
+        // Preserve line breaks
+        remaining = remaining
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:p|div|li|tr)>""", RegexOption.IGNORE_CASE), "\n")
+        val plain = decodeHtml(TAG_REGEX.replace(remaining, ""))
+
+        val placeholderRegex = Regex("""\[\[ENSHAN_BLOCK_\d+]]""")
+        var cursor = 0
+        for (match in placeholderRegex.findAll(plain)) {
+            val textBefore = plain.substring(cursor, match.range.first).trim()
+            if (textBefore.isNotEmpty()) {
+                blocks.add(PostBlock.Paragraph(collapseBlankLines(textBefore)))
+            }
+            specialMap[match.value]?.let(blocks::add)
+            cursor = match.range.last + 1
+        }
+        val tail = plain.substring(cursor).trim()
+        if (tail.isNotEmpty()) {
+            blocks.add(PostBlock.Paragraph(collapseBlankLines(tail)))
+        }
+        return blocks
+    }
+
+    private fun extractAccount(html: String): AccountInfo {
+        val logoutPresent = html.contains("action=logout", ignoreCase = true)
+        if (!logoutPresent) return AccountInfo()
+        val uidMatch = Regex("""mod=space[^"']*uid=(\d+)""", RegexOption.IGNORE_CASE).find(html)
+        val uid = uidMatch?.groupValues?.getOrNull(1).orEmpty()
+        val noticeCount = Regex("""do=notice[^>]*>[^<]*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val nameMatch = Regex("""class=["'][^"']*(?:vwmy|name)[^"']*["'][^>]*>\s*(?:<a[^>]*>)?([^<]+)""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+        return AccountInfo(
+            isLoggedIn = true,
+            username = nameMatch,
+            uid = uid,
+            noticeCount = noticeCount,
+        )
+    }
+
+    private fun resolveUrl(raw: String, baseUrl: String): String =
+        if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+        else DiscuzUrls.resolveAbsolute(raw)
+
+    private fun decodeHtml(input: String): String =
+        HtmlCompat.fromHtml(input, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+
+    private fun cleanText(html: String): String =
+        decodeHtml(TAG_REGEX.replace(html, " "))
+            .replace('\u00A0', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun cleanCode(html: String): String =
+        decodeHtml(
+            TAG_REGEX.replace(
+                html.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n"),
+                "",
+            ),
+        )
+            .replace(Regex("""复制代码\s*$"""), "")
+            .trim()
+
+    private fun collapseBlankLines(text: String): String =
+        text.replace(Regex("""[ \t]+\n"""), "\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+}
