@@ -1,6 +1,5 @@
 package com.example.data.remote
 
-import androidx.core.text.HtmlCompat
 import com.example.data.model.AccountInfo
 import com.example.data.model.FeedTab
 import com.example.data.model.ForumBoard
@@ -548,9 +547,9 @@ object DiscuzHtmlParser {
             return abs
         }
 
-        // Split posts using Discuz! postmessage / plc blocks with balanced <div> message parsing
+        // Split posts using Discuz! postmessage / plc blocks with balanced message container parsing
         val msgOpenRegex = Regex(
-            """<div\b[^>]*class=["'][^"']*\b(?:message|t_f)\b[^"']*["'][^>]*>""",
+            """<(div|td)\b[^>]*class=["'][^"']*\b(?:message|t_f)\b[^"']*["'][^>]*>""",
             RegexOption.IGNORE_CASE,
         )
         val postIdRegex = Regex("""(?:id=["']postmessage_(\d+)["']|id=["'](?:post_|pid)(\d+)["'])""")
@@ -569,7 +568,8 @@ object DiscuzHtmlParser {
             // Ignore nested commentdetail_ blocks when collecting main post attachments/images
             val chunk = rawChunk.substringBefore("id=\"comment_").substringBefore("id='comment_")
             val msgOpenMatch = msgOpenRegex.find(chunk) ?: return@forEachIndexed
-            val messageInner = extractBalancedTagContent(chunk, msgOpenMatch.range.last + 1, "div")
+            val msgTag = msgOpenMatch.groupValues[1].lowercase()
+            val messageInner = extractBalancedTagContent(chunk, msgOpenMatch.range.last + 1, msgTag)
             val pid = postIdRegex.find(chunk)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } } ?: "floor_$idx"
 
             val authorAnchor = ANCHOR_REGEX.findAll(chunk).firstOrNull { a ->
@@ -596,8 +596,7 @@ object DiscuzHtmlParser {
             val imgOneBlock = imgOneRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
             if (imgOneBlock.isNotBlank()) {
                 for (imgMatch in IMG_TAG_REGEX.findAll(imgOneBlock)) {
-                    val src = Regex("""(?:zoomfile|file|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                        .find(imgMatch.value)?.groupValues?.getOrNull(1).orEmpty()
+                    val src = extractBestImageSrc(imgMatch.value)
                     registerImage(src)?.let { valid ->
                         if (blocks.none { it is PostBlock.Image && it.url == valid }) {
                             blocks.add(PostBlock.Image(valid))
@@ -683,93 +682,155 @@ object DiscuzHtmlParser {
         val blocks = mutableListOf<PostBlock>()
         var remaining = messageHtml
 
-        // Extract code blocks first
-        val codeRegex = Regex("""<(?:pre|code)[^>]*>(.*?)</(?:pre|code)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val tokens = mutableListOf<Pair<String, String>>() // ("html"|"code"|"quote"|"notice", content)
-
-        // Replace special blocks with placeholders
         val specialMap = mutableMapOf<String, PostBlock>()
         var counter = 0
+        fun putPlaceholder(block: PostBlock): String {
+            val key = "[[ENSHAN_BLOCK_${counter++}]]"
+            specialMap[key] = block
+            return " $key "
+        }
 
-        remaining = codeRegex.replace(remaining) { m ->
+        // 1. Extract code blocks BEFORE normalizing raw HTML source newlines
+        val blockcodeOpenRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\bblockcode\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        remaining = replaceBalancedTagBlocks(remaining, "div", blockcodeOpenRegex) { _, inner ->
+            val cleaned = cleanCode(inner)
+            if (cleaned.isBlank()) "" else putPlaceholder(PostBlock.Code(cleaned))
+        }
+
+        val preRegex = Regex("""<pre\b[^>]*>(.*?)</pre>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        remaining = preRegex.replace(remaining) { m ->
             val text = cleanCode(m.groupValues[1])
-            if (text.isBlank()) ""
-            else {
-                val key = "[[ENSHAN_BLOCK_${counter++}]]"
-                specialMap[key] = PostBlock.Code(text)
-                "\n$key\n"
+            if (text.isBlank()) "" else putPlaceholder(PostBlock.Code(text))
+        }
+
+        val codeRegex = Regex("""<code\b[^>]*>(.*?)</code>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        remaining = codeRegex.replace(remaining) { m ->
+            val rawInner = m.groupValues[1]
+            val plainInline = cleanText(rawInner)
+            val isMultiline = rawInner.contains('\n') ||
+                rawInner.contains("<br", ignoreCase = true) ||
+                rawInner.contains("<li", ignoreCase = true) ||
+                plainInline.length > 60
+            if (plainInline.isBlank()) {
+                ""
+            } else if (isMultiline) {
+                putPlaceholder(PostBlock.Code(cleanCode(rawInner)))
+            } else {
+                "`$plainInline`"
             }
         }
 
-        val quoteRegex = Regex("""<blockquote[^>]*>(.*?)</blockquote>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        remaining = quoteRegex.replace(remaining) { m ->
-            val text = cleanText(m.groupValues[1])
-            if (text.isBlank()) ""
-            else {
-                val key = "[[ENSHAN_BLOCK_${counter++}]]"
-                specialMap[key] = PostBlock.Quote(author = "", text = text)
-                "\n$key\n"
+        // 2. Collapse raw HTML template source newlines outside code blocks (matching browser HTML layout)
+        remaining = remaining.replace(Regex("""\r?\n"""), " ")
+
+        // 3. Strip Discuz! attachment tooltip menus (tip/aimg_tip) while keeping <ignore_js_op> inner <img>/<a>
+        val tipOpenRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\b(?:tip|aimg_tip|tip_4|aimg_ctrl)\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        remaining = replaceBalancedTagBlocks(remaining, "div", tipOpenRegex) { _, _ -> "" }
+        remaining = remaining.replace(Regex("""</?ignore_js_op\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+
+        // 4. Extract Discuz! quote blocks (<div class="quote">...</div> and standalone <blockquote>...</blockquote>)
+        fun createQuoteBlock(innerHtml: String): PostBlock.Quote? {
+            val formatted = cleanMultilineText(innerHtml)
+            if (formatted.isBlank()) return null
+            val firstNl = formatted.indexOf('\n')
+            if (firstNl in 1..60) {
+                val firstLine = formatted.substring(0, firstNl).trim()
+                val rest = formatted.substring(firstNl + 1).trim()
+                if (rest.isNotBlank() && (firstLine.contains("发表于") || firstLine.contains("回复"))) {
+                    return PostBlock.Quote(author = firstLine, text = rest)
+                }
+            }
+            return PostBlock.Quote(author = "", text = formatted)
+        }
+
+        val quoteDivRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\bquote\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        remaining = replaceBalancedTagBlocks(remaining, "div", quoteDivRegex) { _, inner ->
+            createQuoteBlock(inner)?.let(::putPlaceholder).orEmpty()
+        }
+
+        val blockquoteRegex = Regex("""<blockquote\b[^>]*>""", RegexOption.IGNORE_CASE)
+        remaining = replaceBalancedTagBlocks(remaining, "blockquote", blockquoteRegex) { _, inner ->
+            createQuoteBlock(inner)?.let(::putPlaceholder).orEmpty()
+        }
+
+        // 5. Extract locked notices; unwrap already-unlocked showhide blocks so their tutorials/images/code stay readable
+        val lockedOrHideRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\b(?:locked|showhide)\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        remaining = replaceBalancedTagBlocks(remaining, "div", lockedOrHideRegex) { openTag, inner ->
+            val isShowHide = openTag.contains("showhide", ignoreCase = true)
+            val plain = cleanMultilineText(inner)
+            if (plain.isBlank()) {
+                ""
+            } else if (!isShowHide || (plain.contains("隐藏内容") && plain.contains("回复") && !inner.contains("<img", ignoreCase = true))) {
+                putPlaceholder(PostBlock.Notice(plain))
+            } else {
+                "<p>$inner</p>"
             }
         }
 
-        val lockedRegex = Regex("""<div[^>]*class=["'][^"']*(?:locked|showhide)[^"']*["'][^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        remaining = lockedRegex.replace(remaining) { m ->
-            val text = cleanText(m.groupValues[1])
-            if (text.isBlank()) ""
-            else {
-                val key = "[[ENSHAN_BLOCK_${counter++}]]"
-                specialMap[key] = PostBlock.Notice(text)
-                "\n$key\n"
-            }
-        }
-
+        // 6. Replace images with image blocks
         remaining = IMG_TAG_REGEX.replace(remaining) { m ->
-            val tag = m.value
-            val src = Regex("""(?:zoomfile|file|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(tag)?.groupValues?.getOrNull(1).orEmpty()
+            val src = extractBestImageSrc(m.value)
             val valid = registerImage(src)
-            if (valid != null) {
-                val key = "[[ENSHAN_BLOCK_${counter++}]]"
-                specialMap[key] = PostBlock.Image(valid)
-                "\n$key\n"
-            } else ""
+            if (valid != null) putPlaceholder(PostBlock.Image(valid)) else ""
         }
 
-        // Convert attachment links
+        // 7. Convert attachment links & readable external links
         remaining = ANCHOR_REGEX.replace(remaining) { m ->
             val href = m.groupValues[1]
+            val inner = m.groupValues[2]
             if (href.contains("mod=attachment")) {
-                val key = "[[ENSHAN_BLOCK_${counter++}]]"
-                specialMap[key] = PostBlock.Attachment(
-                    name = cleanText(m.groupValues[2]).ifBlank { "论坛附件" },
-                    meta = "",
-                    url = resolveUrl(decodeHtml(href), baseUrl),
+                putPlaceholder(
+                    PostBlock.Attachment(
+                        name = cleanText(inner).ifBlank { "论坛附件" },
+                        meta = "",
+                        url = resolveUrl(decodeHtml(href), baseUrl),
+                    ),
                 )
-                "\n$key\n"
+            } else if (inner.contains("[[ENSHAN_BLOCK_")) {
+                inner
             } else {
-                m.groupValues[2]
+                val label = cleanText(inner)
+                val absHref = resolveUrl(decodeHtml(href), baseUrl)
+                when {
+                    label.isBlank() -> ""
+                    absHref.startsWith("http", ignoreCase = true) &&
+                        !label.contains("http", ignoreCase = true) &&
+                        !absHref.contains("right.com.cn/forum/home.php", ignoreCase = true) &&
+                        !absHref.contains("right.com.cn/forum/forum.php?mod=redirect", ignoreCase = true) ->
+                        "$label ($absHref)"
+                    else -> label
+                }
             }
         }
 
-        // Preserve line breaks
-        remaining = remaining
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</(?:p|div|li|tr)>""", RegexOption.IGNORE_CASE), "\n")
-        val plain = decodeHtml(TAG_REGEX.replace(remaining, ""))
+        // 8. Convert remaining HTML structure into webpage-faithful multiline plain text
+        val plain = cleanMultilineText(remaining)
 
         val placeholderRegex = Regex("""\[\[ENSHAN_BLOCK_\d+]]""")
         var cursor = 0
         for (match in placeholderRegex.findAll(plain)) {
-            val textBefore = plain.substring(cursor, match.range.first).trim()
+            val textBefore = collapseBlankLines(plain.substring(cursor, match.range.first))
             if (textBefore.isNotEmpty()) {
-                blocks.add(PostBlock.Paragraph(collapseBlankLines(textBefore)))
+                blocks.add(PostBlock.Paragraph(textBefore))
             }
             specialMap[match.value]?.let(blocks::add)
             cursor = match.range.last + 1
         }
-        val tail = plain.substring(cursor).trim()
+        val tail = collapseBlankLines(plain.substring(cursor))
         if (tail.isNotEmpty()) {
-            blocks.add(PostBlock.Paragraph(collapseBlankLines(tail)))
+            blocks.add(PostBlock.Paragraph(tail))
         }
         return blocks
     }
@@ -860,6 +921,44 @@ object DiscuzHtmlParser {
         )
     }
 
+    private fun replaceBalancedTagBlocks(
+        html: String,
+        tagName: String,
+        openTagRegex: Regex,
+        transform: (openTag: String, innerHtml: String) -> String,
+    ): String {
+        val sb = StringBuilder(html.length)
+        val scan = Regex("""<(/?)$tagName\b[^>]*>""", RegexOption.IGNORE_CASE)
+        var cursor = 0
+        while (cursor < html.length) {
+            val openMatch = openTagRegex.find(html, cursor) ?: break
+            sb.append(html, cursor, openMatch.range.first)
+            val contentStart = openMatch.range.last + 1
+            var depth = 1
+            var closeEnd = -1
+            var innerEnd = html.length
+            for (m in scan.findAll(html, contentStart)) {
+                if (m.groupValues[1] == "/") {
+                    depth--
+                    if (depth == 0) {
+                        innerEnd = m.range.first
+                        closeEnd = m.range.last + 1
+                        break
+                    }
+                } else if (!m.value.endsWith("/>")) {
+                    depth++
+                }
+            }
+            val innerHtml = html.substring(contentStart, innerEnd)
+            sb.append(transform(openMatch.value, innerHtml))
+            cursor = if (closeEnd > 0) closeEnd else html.length
+        }
+        if (cursor < html.length) {
+            sb.append(html, cursor, html.length)
+        }
+        return sb.toString()
+    }
+
     private fun extractBalancedTagContent(html: String, contentStart: Int, tagName: String): String {
         if (contentStart >= html.length) return ""
         var depth = 1
@@ -878,31 +977,180 @@ object DiscuzHtmlParser {
         return html.substring(contentStart, (contentStart + 24000).coerceAtMost(html.length))
     }
 
+    private fun extractBestImageSrc(imgTag: String): String {
+        val attrPriority = listOf("zoomfile", "file", "data-original", "src")
+        for (attr in attrPriority) {
+            val match = Regex("""(?:^|\s)$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(imgTag)
+            val value = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (value.isNotEmpty() && !value.contains("none.gif", ignoreCase = true) && !value.contains("blank.gif", ignoreCase = true)) {
+                return value
+            }
+        }
+        return ""
+    }
+
     private fun resolveUrl(raw: String, baseUrl: String): String =
         if (raw.startsWith("http://") || raw.startsWith("https://")) raw
         else DiscuzUrls.resolveAbsolute(raw)
 
-    private fun decodeHtml(input: String): String =
-        HtmlCompat.fromHtml(input, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+    private val NAMED_ENTITIES = mapOf(
+        "nbsp" to "\u00A0",
+        "amp" to "&",
+        "lt" to "<",
+        "gt" to ">",
+        "quot" to "\"",
+        "apos" to "'",
+        "#39" to "'",
+        "ldquo" to "“",
+        "rdquo" to "”",
+        "lsquo" to "‘",
+        "rsquo" to "’",
+        "mdash" to "—",
+        "ndash" to "–",
+        "hellip" to "…",
+        "middot" to "·",
+        "bull" to "•",
+        "copy" to "©",
+        "reg" to "®",
+        "trade" to "™",
+        "times" to "×",
+        "divide" to "÷",
+        "plusmn" to "±",
+        "deg" to "°",
+        "yen" to "¥",
+        "euro" to "€",
+        "larr" to "←",
+        "rarr" to "→",
+        "uarr" to "↑",
+        "darr" to "↓",
+        "harr" to "↔",
+        "ensp" to " ",
+        "emsp" to "　",
+        "thinsp" to " ",
+        "laquo" to "«",
+        "raquo" to "»",
+        "lsaquo" to "‹",
+        "rsaquo" to "›",
+        "sect" to "§",
+        "para" to "¶",
+        "iexcl" to "¡",
+        "iquest" to "¿",
+        "brvbar" to "¦",
+        "shy" to "",
+    )
+
+    private fun unescapeHtmlEntities(input: String): String {
+        if (!input.contains('&')) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        val len = input.length
+        while (i < len) {
+            val ch = input[i]
+            if (ch == '&') {
+                val semi = input.indexOf(';', i + 1)
+                if (semi in (i + 2)..(i + 12)) {
+                    val entity = input.substring(i + 1, semi)
+                    val decoded = when {
+                        entity.startsWith("#x", ignoreCase = true) -> {
+                            entity.substring(2).toIntOrNull(16)?.takeIf { it in 1..0x10FFFF }?.let {
+                                String(Character.toChars(it))
+                            }
+                        }
+                        entity.startsWith("#") -> {
+                            entity.substring(1).toIntOrNull()?.takeIf { it in 1..0x10FFFF }?.let {
+                                String(Character.toChars(it))
+                            }
+                        }
+                        else -> NAMED_ENTITIES[entity] ?: NAMED_ENTITIES[entity.lowercase()]
+                    }
+                    if (decoded != null) {
+                        sb.append(decoded)
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(ch)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun decodeHtml(input: String): String = unescapeHtmlEntities(input)
 
     private fun cleanText(html: String): String =
-        decodeHtml(TAG_REGEX.replace(html, " "))
+        unescapeHtmlEntities(TAG_REGEX.replace(html, " "))
             .replace('\u00A0', ' ')
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-    private fun cleanCode(html: String): String =
-        decodeHtml(
-            TAG_REGEX.replace(
-                html.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n"),
-                "",
-            ),
+    private fun cleanMultilineText(html: String): String {
+        var work = html.replace(Regex("""\r?\n"""), " ")
+        work = work.replace(
+            Regex("""<i\b[^>]*class=["'][^"']*\bpstatus\b[^"']*["'][^>]*>(.*?)</i>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            "\n$1\n\n",
         )
+        work = work.replace(Regex("""<hr\b[^>]*>""", RegexOption.IGNORE_CASE), "\n────────\n")
+
+        // Number <ol> list items before generic <li> bullets
+        val olRegex = Regex("""<ol\b[^>]*>(.*?)</ol>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        work = olRegex.replace(work) { olMatch ->
+            var idx = 1
+            val withoutClose = olMatch.groupValues[1].replace(Regex("""\s*</li>\s*""", RegexOption.IGNORE_CASE), "")
+            val numbered = Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE).replace(withoutClose) {
+                "\n${idx++}. "
+            }
+            "\n$numbered\n\n"
+        }
+
+        work = work
+            .replace(Regex("""\s*</li>\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE), "\n• ")
+            .replace(Regex("""<(?:ul|ol)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:ul|ol)>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""</t[dh]>\s*<t[dh]\b[^>]*>""", RegexOption.IGNORE_CASE), " | ")
+            .replace(Regex("""\s*</tr>\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""<tr\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<table\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</table>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""<h[1-6]\b[^>]*>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""</h[1-6]>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""<br\b[^>]*\/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<p\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("""</div>\s*<div\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<div\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</div>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</?blockquote\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<dt\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<dd\b[^>]*>""", RegexOption.IGNORE_CASE), "\n  ")
+            .replace(Regex("""</(?:dt|dd|dl)>""", RegexOption.IGNORE_CASE), "\n")
+
+        val stripped = unescapeHtmlEntities(TAG_REGEX.replace(work, ""))
+        return collapseBlankLines(stripped)
+    }
+
+    private fun cleanCode(html: String): String {
+        val work = html
+            .replace(Regex("""<em\b[^>]*>\s*复制代码\s*</em>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+            .replace(Regex("""\r\n|\r"""), "\n")
+            .replace(Regex("""</?ol\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""(?:</li>)?\s*<li\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</li>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:p|div)>""", RegexOption.IGNORE_CASE), "\n")
+        return unescapeHtmlEntities(TAG_REGEX.replace(work, ""))
+            .replace('\u00A0', ' ')
             .replace(Regex("""复制代码\s*$"""), "")
-            .trim()
+            .trim('\n', '\r')
+    }
 
     private fun collapseBlankLines(text: String): String =
-        text.replace(Regex("""[ \t]+\n"""), "\n")
+        text.replace('\u00A0', ' ')
+            .replace('\t', ' ')
+            .replace(Regex("""\r\n|\r"""), "\n")
+            .replace(Regex(""" {2,}"""), " ")
+            .replace(Regex(""" *\n *"""), "\n")
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
 }

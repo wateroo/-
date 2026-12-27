@@ -14,9 +14,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -839,6 +841,7 @@ private fun PostFloorCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(glass.quoteBackground)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -847,19 +850,29 @@ private fun PostFloorCard(
                                 Box(
                                     modifier = Modifier
                                         .width(3.dp)
-                                        .height(34.dp)
+                                        .fillMaxHeight()
                                         .clip(CircleShape)
                                         .background(glass.inkTertiary.copy(alpha = 0.55f)),
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = block.text,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        lineHeight = 19.sp,
-                                    ),
-                                    color = glass.inkSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    if (block.author.isNotBlank()) {
+                                        Text(
+                                            text = block.author,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = glass.inkTertiary,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                    SelectionContainer {
+                                        Text(
+                                            text = block.text,
+                                            fontSize = (bodySp.value * 0.9f).sp,
+                                            lineHeight = (lineSp.value * 0.9f).sp,
+                                            color = glass.inkSecondary,
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -980,12 +993,13 @@ private fun PostFloorCard(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = block.text,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = glass.inkPrimary,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = block.text,
+                                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                        color = glass.inkPrimary,
+                                    )
+                                }
                                 Button(
                                     onClick = onOpenWebReply,
                                     shape = CircleShape,

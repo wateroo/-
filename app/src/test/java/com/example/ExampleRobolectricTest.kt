@@ -305,4 +305,89 @@ class ExampleRobolectricTest {
     assertTrue(op.blocks.any { it is com.example.data.model.PostBlock.Image && it.url.endsWith("demo.jpg") })
     assertTrue(op.blocks.any { it is com.example.data.model.PostBlock.Attachment && it.name == "openwrt-sysupgrade.bin" })
   }
+
+  @Test
+  fun `parseThreadDetail preserves OP and reply line breaks lists blockcode quotes and strips tooltips`() {
+    val html = """
+      <html><head><title>格式排版测试 - 恩山无线论坛</title></head><body>
+      <div class="postlist">
+        <div class="plc cl" id="pid10001">
+          <div class="display pi">
+            <ul class="authi">
+              <li class="grey"><em>楼主</em><b><a href="home.php?mod=space&amp;uid=7" class="blue">固件作者</a></b></li>
+              <li class="grey rela">2026-12-27 14:00</li>
+            </ul>
+            <div class="message" id="postmessage_10001">
+              <i class="pstatus"> 本帖最后由 固件作者 于 2026-12-27 14:05 编辑 </i><br />
+              第一行说明 &amp; 注意事项<br />
+              第二行说明<br /><br />
+              <p>段落一：支持 <code>opkg update</code> 行内命令。</p>
+              <p>段落二：包含多行列表：</p>
+              <ol>
+                <li>刷入底包</li>
+                <li>重启路由</li>
+              </ol>
+              <table><tr><td>型号</td><td>MT7981</td></tr><tr><td>内存</td><td>512MB</td></tr></table>
+              <div class="blockcode"><div id="code_abc"><ol><li>uci set network.lan.ipaddr='192.168.6.1'</li><li>    uci commit network</li></ol></div><em>复制代码</em></div>
+              <ignore_js_op>
+                <img src="static/image/common/none.gif" zoomfile="https://www.right.com.cn/forum/data/attachment/forum/screen.png" />
+                <div class="tip tip_4 aimg_tip"><div class="xs0"><p>screen.png (88 KB, 下载次数: 12)</p><p>下载附件 保存到相册</p></div></div>
+              </ignore_js_op>
+              <div class="showhide"><h4>本帖隐藏的内容</h4>隐藏教程第一行<br />隐藏教程第二行</div>
+              <div class="locked">游客，如果您要查看本帖隐藏内容请回复</div>
+            </div>
+          </div>
+        </div>
+        <div class="plc cl" id="pid10002">
+          <div class="display pi">
+            <ul class="authi">
+              <li class="grey"><em>沙发</em><b><a href="home.php?mod=space&amp;uid=8" class="blue">回帖坛友</a></b></li>
+              <li class="grey rela">2026-12-27 14:10</li>
+            </ul>
+            <div class="message" id="postmessage_10002">
+              <div class="quote"><blockquote><font size="2"><a href="forum.php?mod=redirect"><font color="#999999">固件作者 发表于 2026-12-27 14:00</font></a></font><br />
+              引用第一行<br />
+              引用第二行</blockquote></div>
+              回复第一行<br />
+              回复第二行
+            </div>
+          </div>
+        </div>
+      </div>
+      </body></html>
+    """.trimIndent()
+
+    val (detail, isChallenge) = DiscuzHtmlParser.parseThreadDetail(
+      html = html,
+      tid = "8888",
+      baseUrl = "https://www.right.com.cn/forum/forum.php?mod=viewthread&tid=8888",
+      isOnlyAuthor = false,
+    )
+    assertFalse(isChallenge)
+    assertEquals(2, detail.posts.size)
+
+    val opBlocks = detail.posts[0].blocks
+    val opText = opBlocks.filterIsInstance<com.example.data.model.PostBlock.Paragraph>()
+      .joinToString("\n\n") { it.text }
+    assertTrue("Should preserve line break after 第一行说明", opText.contains("第一行说明 & 注意事项\n第二行说明"))
+    assertTrue("Should keep inline code backticks", opText.contains("`opkg update`"))
+    assertTrue("Should preserve ordered list lines", opText.contains("1. 刷入底包\n2. 重启路由"))
+    assertTrue("Should preserve table row breaks and columns", opText.contains("型号 | MT7981\n内存 | 512MB"))
+    assertTrue("Should unwrap unlocked showhide with line breaks", opText.contains("隐藏教程第一行\n隐藏教程第二行"))
+    assertFalse("Should strip Discuz attachment tip menu clutter", opText.contains("保存到相册"))
+
+    val codeBlock = opBlocks.filterIsInstance<com.example.data.model.PostBlock.Code>().firstOrNull()
+    assertTrue("Should extract blockcode with indentation & line breaks", codeBlock != null && codeBlock.content.contains("uci set network.lan.ipaddr='192.168.6.1'\n    uci commit network"))
+    assertFalse("Should strip 复制代码 suffix", codeBlock?.content?.contains("复制代码") == true)
+
+    assertTrue(opBlocks.any { it is com.example.data.model.PostBlock.Image && it.url.endsWith("screen.png") })
+    assertTrue(opBlocks.any { it is com.example.data.model.PostBlock.Notice && it.text.contains("请回复") })
+
+    val replyBlocks = detail.posts[1].blocks
+    val quoteBlock = replyBlocks.filterIsInstance<com.example.data.model.PostBlock.Quote>().firstOrNull()
+    assertTrue("Should split quote author", quoteBlock != null && quoteBlock.author.contains("固件作者 发表于"))
+    assertTrue("Should preserve multi-line quote body", quoteBlock != null && quoteBlock.text == "引用第一行\n引用第二行")
+    val replyPara = replyBlocks.filterIsInstance<com.example.data.model.PostBlock.Paragraph>().firstOrNull()
+    assertTrue("Should preserve reply line breaks", replyPara != null && replyPara.text == "回复第一行\n回复第二行")
+  }
 }
