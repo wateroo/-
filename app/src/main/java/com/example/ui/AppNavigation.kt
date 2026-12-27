@@ -311,6 +311,8 @@ private fun HomeTabContent(
                 enhanceWebCss = preferences.enhanceWebCss,
                 onSync = { viewModel.syncBoards(silent = false) },
                 onTogglePin = viewModel::toggleBoardPin,
+                onToggleGroupCollapsed = viewModel::toggleBoardGroupCollapsed,
+                onSetAllGroupsCollapsed = viewModel::setAllBoardGroupsCollapsed,
                 onOpenBoard = viewModel::openBoard,
                 onOpenBoardById = { fid, name ->
                     viewModel.openBoardById(fid, name.ifBlank { "板块 #$fid" })

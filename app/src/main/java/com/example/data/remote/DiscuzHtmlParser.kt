@@ -381,7 +381,9 @@ object DiscuzHtmlParser {
             val cleanAll = cleanText(rawLabel)
             // Ignore thread-card hashtags like "#OPENWRT专版" so they cannot hijack directory order
             if (cleanAll.startsWith("#")) return
-            val statsInText = Regex("""(?:帖数|主题|今日)\s*[:：].*""").find(cleanAll)?.value?.trim().orEmpty()
+            val statsInText = Regex("""(?:帖数|主题|今日)\s*[:：].*""").find(cleanAll)?.value
+                ?.replace(Regex("""([^\s])\s*(今日\s*[:：])"""), "$1 $2")
+                ?.trim().orEmpty()
             val summaryFromNum = NUM_SPAN_REGEX.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
             val summaryFromMnum = Regex("""<(?:span|em)\b[^>]*class=["'][^"']*\bmnum\b[^"']*["'][^>]*>(.*?)</(?:span|em)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
                 .find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()

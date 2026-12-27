@@ -454,4 +454,25 @@ class ExampleRobolectricTest {
     val jsonBoards = DiscuzHtmlParser.parseBoardsJson(json)
     assertEquals(listOf("200", "100", "101"), jsonBoards.map { it.fid })
   }
+
+  @Test
+  fun `parseBoardStats separates total posts and today new posts cleanly`() {
+    val stats1 = com.example.ui.screens.parseBoardStats("帖数: 167万 今日: 20")
+    assertEquals(2, stats1.size)
+    assertEquals("总帖 167万", stats1[0].label)
+    assertFalse(stats1[0].isToday)
+    assertEquals("今日 +20", stats1[1].label)
+    assertTrue(stats1[1].isToday && stats1[1].hasPositiveValue)
+
+    val statsGlued = com.example.ui.screens.parseBoardStats("帖数: 24万今日: 0")
+    assertEquals(2, statsGlued.size)
+    assertEquals("总帖 24万", statsGlued[0].label)
+    assertEquals("今日 0", statsGlued[1].label)
+    assertTrue(statsGlued[1].isToday && !statsGlued[1].hasPositiveValue)
+
+    val statsApi = com.example.ui.screens.parseBoardStats("今日 12 · 主题 3400")
+    assertEquals(2, statsApi.size)
+    assertEquals("主题 3400", statsApi[0].label)
+    assertEquals("今日 +12", statsApi[1].label)
+  }
 }

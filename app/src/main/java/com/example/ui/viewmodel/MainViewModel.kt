@@ -326,6 +326,23 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
         }
     }
 
+    fun toggleBoardGroupCollapsed(groupKey: String) {
+        _boardsSyncState.update { prev ->
+            val next = if (groupKey in prev.collapsedGroups) {
+                prev.collapsedGroups - groupKey
+            } else {
+                prev.collapsedGroups + groupKey
+            }
+            prev.copy(collapsedGroups = next)
+        }
+    }
+
+    fun setAllBoardGroupsCollapsed(groupKeys: Set<String>, collapse: Boolean) {
+        _boardsSyncState.update { prev ->
+            prev.copy(collapsedGroups = if (collapse) groupKeys else emptySet())
+        }
+    }
+
     // Board feed operations
     fun refreshBoardFeed() {
         val fid = _boardFeedState.value.fid
