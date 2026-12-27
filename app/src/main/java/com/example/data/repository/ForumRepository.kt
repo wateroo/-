@@ -11,11 +11,15 @@ import com.example.data.model.DefaultOpenMode
 import com.example.data.model.FeedTab
 import com.example.data.model.ForumBoard
 import com.example.data.model.LoadResult
+import com.example.data.model.MyThreadsTab
+import com.example.data.model.PostFloor
 import com.example.data.model.ThemeMode
 import com.example.data.model.ThreadDetail
 import com.example.data.model.UserPreferences
 import com.example.data.remote.DiscuzUrls
 import com.example.data.remote.ForumSessionEngine
+import com.example.data.remote.NoticeListPayload
+import com.example.data.remote.ReplyPostOutcome
 import com.example.data.remote.ThreadListPayload
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -49,14 +53,36 @@ class ForumRepository(
     suspend fun loadFeed(tab: FeedTab, page: Int): LoadResult<ThreadListPayload> =
         engine.fetchGuideFeed(tab, page)
 
-    suspend fun loadBoardFeed(fid: String, page: Int): LoadResult<ThreadListPayload> =
-        engine.fetchBoardThreadList(fid, page)
+    suspend fun loadBoardFeed(fid: String, page: Int, filterUrl: String? = null): LoadResult<ThreadListPayload> =
+        engine.fetchBoardThreadList(fid, page, filterUrl)
 
     suspend fun loadSearch(keyword: String, page: Int): LoadResult<ThreadListPayload> =
         engine.fetchThreadList(DiscuzUrls.searchUrl(keyword, page))
 
     suspend fun loadThread(tid: String, page: Int, authorId: String?): LoadResult<ThreadDetail> =
         engine.fetchThreadDetail(tid, page, authorId)
+
+    suspend fun submitThreadReply(
+        tid: String,
+        fid: String,
+        formhashHint: String,
+        charsetName: String,
+        message: String,
+        quoteFloor: PostFloor? = null,
+    ): ReplyPostOutcome = engine.submitThreadReply(
+        tid = tid,
+        fid = fid,
+        formhashHint = formhashHint,
+        charsetName = charsetName,
+        message = message,
+        quoteFloor = quoteFloor,
+    )
+
+    suspend fun fetchNotices(isPm: Boolean, page: Int): LoadResult<NoticeListPayload> =
+        engine.fetchNotices(isPm, page)
+
+    suspend fun fetchMyThreads(tab: MyThreadsTab, page: Int): LoadResult<ThreadListPayload> =
+        engine.fetchMyThreads(tab, page)
 
     suspend fun syncBoards(): LoadResult<List<ForumBoard>> {
         val result = engine.fetchBoards()

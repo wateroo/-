@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,55 +13,53 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BoardFilterTab
 import com.example.data.model.ThreadSummary
 import com.example.data.remote.DiscuzUrls
 import com.example.ui.components.EmbeddedForumWebView
 import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassSegmentedControl
-import com.example.ui.components.GlassStatusCard
-import com.example.ui.components.IosGroupedListItem
-import com.example.ui.components.ShimmerThreadSkeleton
-import com.example.ui.components.ThreadSummaryRow
+import com.example.ui.components.ThreadListContent
 import com.example.ui.theme.EnshanGlass
 
+@Immutable
 data class BoardFeedUiState(
     val fid: String = "",
     val boardName: String = "",
     val items: List<ThreadSummary> = emptyList(),
+    val filterTabs: List<BoardFilterTab> = emptyList(),
+    val activeFilterId: String = "all",
     val isBookmarked: Boolean = false,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
@@ -67,7 +70,6 @@ data class BoardFeedUiState(
     val isChallenge: Boolean = false,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoardFeedScreen(
     state: BoardFeedUiState,
@@ -76,6 +78,7 @@ fun BoardFeedScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
+    onSelectFilter: (BoardFilterTab) -> Unit = {},
     onToggleBookmark: () -> Unit,
     onOpenThread: (ThreadSummary) -> Unit,
     onOpenThreadById: (tid: String, title: String) -> Unit = { _, _ -> },
@@ -83,22 +86,11 @@ fun BoardFeedScreen(
 ) {
     BackHandler { onBack() }
     val glass = EnshanGlass.palette
-    val listState = rememberLazyListState()
     var displayMode by remember(state.fid) { mutableIntStateOf(0) }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            total >= 6 && lastVisible >= total - 4
-        }
-    }
-
-    LaunchedEffect(shouldLoadMore, state.hasNextPage, state.isLoadingMore, state.isLoading) {
-        if (shouldLoadMore && state.hasNextPage && !state.isLoadingMore && !state.isLoading) {
-            onLoadMore()
-        }
+    val activeBoardUrl = remember(state.fid, state.filterTabs, state.activeFilterId) {
+        state.filterTabs.firstOrNull { it.id == state.activeFilterId }?.filterUrl
+            ?: DiscuzUrls.canonicalBoardUrl(state.fid, 1)
     }
 
     Column(
@@ -140,7 +132,7 @@ fun BoardFeedScreen(
             GlassIconButton(
                 icon = Icons.Rounded.Language,
                 contentDescription = "在原网页打开板块",
-                onClick = { onOpenWeb(DiscuzUrls.canonicalBoardUrl(state.fid, 1)) },
+                onClick = { onOpenWeb(activeBoardUrl) },
             )
             GlassIconButton(
                 icon = Icons.Rounded.Refresh,
@@ -160,6 +152,68 @@ fun BoardFeedScreen(
             tagPrefix = "board_feed_mode",
         )
 
+        if (displayMode == 0 && state.filterTabs.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .testTag("board_filter_bar"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(
+                    items = state.filterTabs,
+                    key = { it.id },
+                ) { tab ->
+                    val selected = tab.id == state.activeFilterId
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onSelectFilter(tab) }
+                            .testTag("board_filter_chip_${tab.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    } else {
+                                        glass.inkPrimary.copy(alpha = 0.05f)
+                                    },
+                                )
+                                .border(
+                                    BorderStroke(
+                                        0.7.dp,
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                        } else {
+                                            glass.subtleBorder
+                                        },
+                                    ),
+                                    CircleShape,
+                                )
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tab.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else glass.inkSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -168,7 +222,7 @@ fun BoardFeedScreen(
         ) {
             if (displayMode == 1) {
                 EmbeddedForumWebView(
-                    url = DiscuzUrls.canonicalBoardUrl(state.fid, 1),
+                    url = activeBoardUrl,
                     fontSizePercent = fontSizePercent,
                     enhanceWebCss = enhanceWebCss,
                     harvestBoards = false,
@@ -176,102 +230,24 @@ fun BoardFeedScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                PullToRefreshBox(
+                ThreadListContent(
+                    items = if (state.isLoading) emptyList() else state.items,
+                    isLoading = state.isLoading,
                     isRefreshing = state.isRefreshing,
+                    isLoadingMore = state.isLoadingMore,
+                    hasNextPage = state.hasNextPage,
+                    errorMessage = state.errorMessage,
+                    isChallenge = state.isChallenge,
+                    emptyTitle = "暂无可显示的帖子",
+                    emptySubtitle = "当前分类暂无帖子，可切换其他分类或打开原网页查看。",
+                    listTag = "board_feed_list",
+                    resetScrollKey = state.activeFilterId,
+                    bottomPadding = 44.dp,
                     onRefresh = onRefresh,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    when {
-                        state.isLoading && state.items.isEmpty() -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 32.dp),
-                            ) {
-                                item { ShimmerThreadSkeleton(count = 7) }
-                            }
-                        }
-
-                    state.errorMessage != null && state.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            GlassStatusCard(
-                                icon = if (state.isChallenge) Icons.Rounded.Language else Icons.Rounded.WifiOff,
-                                title = if (state.isChallenge) "需完成网页验证" else "加载板块失败",
-                                subtitle = state.errorMessage,
-                                primaryActionLabel = if (state.isChallenge) "去原网页" else "重试",
-                                onPrimaryAction = {
-                                    if (state.isChallenge) onOpenWeb(DiscuzUrls.boardUrl(state.fid, 1))
-                                    else onRefresh()
-                                },
-                                secondaryActionLabel = if (state.isChallenge) "重试" else "原网页浏览",
-                                onSecondaryAction = {
-                                    if (state.isChallenge) onRefresh()
-                                    else onOpenWeb(DiscuzUrls.boardUrl(state.fid, 1))
-                                },
-                            )
-                        }
-                    }
-
-                    state.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            GlassStatusCard(
-                                icon = Icons.Rounded.WifiOff,
-                                title = "暂无可显示的帖子",
-                                subtitle = "当前板块可能仅对特定权限可见，或需在原网页完成验证。",
-                                primaryActionLabel = "打开原网页",
-                                onPrimaryAction = { onOpenWeb(DiscuzUrls.boardUrl(state.fid, 1)) },
-                                secondaryActionLabel = "重试",
-                                onSecondaryAction = onRefresh,
-                            )
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 8.dp,
-                                bottom = 44.dp,
-                            ),
-                        ) {
-                            val totalCount = state.items.size
-                            itemsIndexed(
-                                items = state.items,
-                                key = { _, thread -> thread.tid },
-                                contentType = { _, _ -> "thread_row" },
-                            ) { idx, thread ->
-                                IosGroupedListItem(
-                                    index = idx,
-                                    totalCount = totalCount,
-                                ) {
-                                    ThreadSummaryRow(
-                                        thread = thread,
-                                        onClick = { onOpenThread(thread) },
-                                    )
-                                }
-                            }
-                            if (state.isLoadingMore) {
-                                item(key = "board_loading_more") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 18.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.2.dp,
-                                            color = glass.inkPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
-                }
+                    onLoadMore = onLoadMore,
+                    onOpenThread = onOpenThread,
+                    onOpenWeb = { onOpenWeb(activeBoardUrl) },
+                )
             }
         }
     }

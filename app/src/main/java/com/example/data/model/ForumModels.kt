@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
     LIGHT("浅色冰透"),
@@ -23,6 +25,23 @@ enum class BookmarkType(val key: String, val label: String) {
     BOARD("board", "板块"),
 }
 
+enum class ResourceKind(val label: String) {
+    ATTACHMENT("论坛附件"),
+    CLOUD_DRIVE("网盘链接"),
+    FIRMWARE_LINK("固件/下载"),
+}
+
+enum class NoticeTab(val key: String, val label: String) {
+    SYSTEM("notice", "系统提醒"),
+    PM("pm", "站内私信"),
+}
+
+enum class MyThreadsTab(val key: String, val label: String) {
+    THREADS("thread", "我的主题"),
+    REPLIES("reply", "我的回复"),
+}
+
+@Immutable
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val fontSizePercent: Int = 100, // 80..150
@@ -31,6 +50,7 @@ data class UserPreferences(
     val enhanceWebCss: Boolean = true,
 )
 
+@Immutable
 data class AccountInfo(
     val isLoggedIn: Boolean = false,
     val username: String = "",
@@ -39,6 +59,7 @@ data class AccountInfo(
     val avatarUrl: String = "",
 )
 
+@Immutable
 data class ThreadSummary(
     val tid: String,
     val url: String,
@@ -55,15 +76,23 @@ data class ThreadSummary(
     val hasImage: Boolean = false,
 )
 
+@Immutable
 sealed interface PostBlock {
+    @Immutable
     data class Paragraph(val text: String) : PostBlock
+    @Immutable
     data class Code(val content: String) : PostBlock
+    @Immutable
     data class Quote(val author: String, val text: String) : PostBlock
+    @Immutable
     data class Image(val url: String) : PostBlock
+    @Immutable
     data class Attachment(val name: String, val meta: String, val url: String) : PostBlock
+    @Immutable
     data class Notice(val text: String) : PostBlock
 }
 
+@Immutable
 data class PostFloor(
     val pid: String,
     val floorLabel: String,
@@ -76,10 +105,14 @@ data class PostFloor(
     val blocks: List<PostBlock>,
 )
 
+@Immutable
 data class ThreadDetail(
     val tid: String,
     val title: String,
     val canonicalUrl: String,
+    val fid: String = "",
+    val formhash: String = "",
+    val charsetName: String = "UTF-8",
     val boardName: String = "",
     val boardUrl: String = "",
     val authorId: String = "",
@@ -94,6 +127,7 @@ data class ThreadDetail(
     val fallbackReason: String = "",
 )
 
+@Immutable
 data class ForumBoard(
     val fid: String,
     val url: String,
@@ -103,6 +137,35 @@ data class ForumBoard(
     val isPinned: Boolean = false,
     val sortOrder: Int = 0,
     val lastSyncedAt: Long = 0L,
+)
+
+@Immutable
+data class BoardFilterTab(
+    val id: String,
+    val label: String,
+    val filterUrl: String,
+)
+
+@Immutable
+data class ExtractedResource(
+    val id: String,
+    val label: String,
+    val url: String,
+    val kind: ResourceKind,
+    val sourceTag: String = "",
+    val code: String = "",
+    val floorLabel: String = "",
+)
+
+@Immutable
+data class ForumNotice(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val timeText: String,
+    val targetUrl: String,
+    val tid: String = "",
+    val isUnread: Boolean = false,
 )
 
 sealed interface LoadResult<out T> {

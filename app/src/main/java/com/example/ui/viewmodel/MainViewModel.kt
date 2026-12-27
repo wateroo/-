@@ -7,6 +7,7 @@ import com.example.data.local.BookmarkEntity
 import com.example.data.local.HistoryEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.model.AccountInfo
+import com.example.data.model.BoardFilterTab
 import com.example.data.model.BookmarkType
 import com.example.data.model.DefaultOpenMode
 import com.example.data.model.FeedTab
@@ -150,10 +151,12 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
             _boardFeedState.value = BoardFeedUiState(
                 fid = fid,
                 boardName = name,
+                filterTabs = DiscuzUrls.defaultBoardFilterTabs(fid),
+                activeFilterId = "all",
                 isBookmarked = saved,
                 isLoading = true,
             )
-            fetchBoardFeedPage(fid, page = 1, isRefresh = false)
+            fetchBoardFeedPage(fid, page = 1, filterUrl = null, isRefresh = false)
         }
     }
 
@@ -344,29 +347,64 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
     }
 
     // Board feed operations
+    fun selectBoardFilter(tab: BoardFilterTab) {
+        val s = _boardFeedState.value
+        if (s.fid.isBlank() || (s.activeFilterId == tab.id && s.items.isNotEmpty() && !s.isLoading)) return
+        _boardFeedState.update {
+            it.copy(
+                activeFilterId = tab.id,
+                isLoading = true,
+                isRefreshing = false,
+                isLoadingMore = false,
+                currentPage = 1,
+                errorMessage = null,
+                isChallenge = false,
+            )
+        }
+        val targetFilterUrl = if (tab.id == "all") null else tab.filterUrl
+        viewModelScope.launch { fetchBoardFeedPage(s.fid, page = 1, filterUrl = targetFilterUrl, isRefresh = false) }
+    }
+
     fun refreshBoardFeed() {
-        val fid = _boardFeedState.value.fid
-        if (fid.isBlank()) return
+        val s = _boardFeedState.value
+        if (s.fid.isBlank()) return
+        val activeUrl = s.filterTabs.firstOrNull { it.id == s.activeFilterId }
+            ?.takeIf { it.id != "all" }?.filterUrl
         _boardFeedState.update { it.copy(isRefreshing = true, errorMessage = null) }
-        viewModelScope.launch { fetchBoardFeedPage(fid, 1, isRefresh = true) }
+        viewModelScope.launch { fetchBoardFeedPage(s.fid, 1, filterUrl = activeUrl, isRefresh = true) }
     }
 
     fun loadMoreBoardFeed() {
         val s = _boardFeedState.value
         if (s.fid.isBlank() || s.isLoading || s.isLoadingMore || !s.hasNextPage) return
+        val activeUrl = s.filterTabs.firstOrNull { it.id == s.activeFilterId }
+            ?.takeIf { it.id != "all" }?.filterUrl
         _boardFeedState.update { it.copy(isLoadingMore = true) }
-        viewModelScope.launch { fetchBoardFeedPage(s.fid, s.currentPage + 1, isRefresh = false) }
+        viewModelScope.launch { fetchBoardFeedPage(s.fid, s.currentPage + 1, filterUrl = activeUrl, isRefresh = false) }
     }
 
-    private suspend fun fetchBoardFeedPage(fid: String, page: Int, isRefresh: Boolean) {
-        when (val res = repository.loadBoardFeed(fid, page)) {
+    private suspend fun fetchBoardFeedPage(
+        fid: String,
+        page: Int,
+        filterUrl: String? = null,
+        isRefresh: Boolean,
+    ) {
+        when (val res = repository.loadBoardFeed(fid, page, filterUrl)) {
             is LoadResult.Success -> {
                 val payload = res.data
                 _boardFeedState.update { prev ->
                     val merged = if (page == 1) payload.items else (prev.items + payload.items).distinctBy { it.tid }
+                    val updatedTabs = if (page == 1 && prev.activeFilterId == "all" && payload.filterTabs.isNotEmpty()) {
+                        payload.filterTabs
+                    } else if (prev.filterTabs.isEmpty() && payload.filterTabs.isNotEmpty()) {
+                        payload.filterTabs
+                    } else {
+                        prev.filterTabs
+                    }
                     prev.copy(
                         boardName = prev.boardName.ifBlank { payload.boardTitle },
                         items = merged,
+                        filterTabs = updatedTabs,
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
@@ -678,7 +716,10 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
             if (!hitChallenge && topRoute is AppRoute.BoardFeed &&
                 (_boardFeedState.value.items.isEmpty() || _boardFeedState.value.errorMessage != null)
             ) {
-                fetchBoardFeedPage(topRoute.fid, page = 1, isRefresh = false)
+                val activeUrl = _boardFeedState.value.filterTabs
+                    .firstOrNull { it.id == _boardFeedState.value.activeFilterId }
+                    ?.takeIf { it.id != "all" }?.filterUrl
+                fetchBoardFeedPage(topRoute.fid, page = 1, filterUrl = activeUrl, isRefresh = false)
             }
         }
     }

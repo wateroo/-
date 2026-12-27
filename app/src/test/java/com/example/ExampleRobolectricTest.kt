@@ -475,4 +475,47 @@ class ExampleRobolectricTest {
     assertEquals("主题 3400", statsApi[0].label)
     assertEquals("今日 +12", statsApi[1].label)
   }
+
+  @Test
+  fun `parseThreadList extracts board quick filters and topic typeid chips`() {
+    val html = """
+      <html><head><title>OpenWrt 纯净硬路由固件与编译专区 - 恩山无线论坛</title></head><body>
+      <div class="forumdisplay_nav">
+        <a href="forum.php?mod=forumdisplay&amp;fid=72">全部</a>
+        <a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=lastpost&amp;orderby=lastpost">最新</a>
+        <a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=heat&amp;orderby=heats">热门</a>
+        <a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=reply&amp;orderby=replies">热帖</a>
+        <a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=digest&amp;digest=1">精华</a>
+      </div>
+      <ul id="thread_types" class="ttp bm cl">
+        <li><a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=typeid&amp;typeid=12">固件分享<span>88</span></a></li>
+        <li><a href="forum.php?mod=forumdisplay&amp;fid=72&amp;filter=typeid&amp;typeid=15">求助问答<span>41</span></a></li>
+      </ul>
+      <div class="threadlist cl">
+        <ul>
+          <li class="list">
+            <a href="forum.php?mod=viewthread&amp;tid=5001"><div class="threadlist_tit"><em>求推荐86型ap面板</em></div></a>
+          </li>
+        </ul>
+      </div>
+      </body></html>
+    """.trimIndent()
+
+    val (payload, isChallenge) = DiscuzHtmlParser.parseThreadList(
+      html,
+      "https://www.right.com.cn/forum/forum.php?mod=forumdisplay&fid=72&page=1",
+    )
+    assertFalse(isChallenge)
+    assertEquals(
+      listOf("全部", "最新", "热门", "热帖", "精华", "固件分享", "求助问答"),
+      payload.filterTabs.map { it.label },
+    )
+    assertEquals("all", payload.filterTabs[0].id)
+    assertTrue(payload.filterTabs[4].filterUrl.contains("filter=digest"))
+    assertEquals("type_12", payload.filterTabs[5].id)
+
+    val paged = com.example.data.remote.DiscuzUrls.withPage(payload.filterTabs[4].filterUrl, 3)
+    assertTrue(paged.contains("filter=digest"))
+    assertTrue(paged.contains("page=3"))
+  }
 }

@@ -193,6 +193,7 @@ fun EnshanApp(viewModel: MainViewModel) {
                             onBack = viewModel::popRoute,
                             onRefresh = viewModel::refreshBoardFeed,
                             onLoadMore = viewModel::loadMoreBoardFeed,
+                            onSelectFilter = viewModel::selectBoardFilter,
                             onToggleBookmark = viewModel::toggleCurrentBoardBookmark,
                             onOpenThread = viewModel::openThread,
                             onOpenThreadById = { tid, title ->

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import com.example.data.model.AccountInfo
+import com.example.data.model.BoardFilterTab
 import com.example.data.model.FeedTab
 import com.example.data.model.ForumBoard
 import com.example.data.model.PostBlock
@@ -40,6 +41,25 @@ object DiscuzHtmlParser {
         }
         return false
     }
+
+    fun extractFormhash(html: String): String {
+        val inputMatch = Regex(
+            """<input\b[^>]*name=["']formhash["'][^>]*value=["']([a-zA-Z0-9]+)["']""",
+            RegexOption.IGNORE_CASE,
+        ).find(html)?.groupValues?.getOrNull(1)
+        if (!inputMatch.isNullOrBlank()) return inputMatch
+        val revInputMatch = Regex(
+            """<input\b[^>]*value=["']([a-zA-Z0-9]+)["'][^>]*name=["']formhash["']""",
+            RegexOption.IGNORE_CASE,
+        ).find(html)?.groupValues?.getOrNull(1)
+        if (!revInputMatch.isNullOrBlank()) return revInputMatch
+        return Regex("""formhash=([a-zA-Z0-9]{6,16})""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    internal fun cleanPlainText(html: String): String = cleanText(html)
+    internal fun decodeText(raw: String): String = decodeHtml(raw)
+    internal fun stripScriptsAndStyles(html: String): String = SCRIPT_STYLE_REGEX.replace(html, "")
 
     fun extractPageTitle(html: String): String =
         Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -307,6 +327,7 @@ object DiscuzHtmlParser {
         val boardTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             .find(html)?.groupValues?.getOrNull(1)?.let { cleanText(it).substringBefore(" - ") }.orEmpty()
         val challenge = isChallengePage(html) && items.isEmpty()
+        val filterTabs = extractBoardFilterTabs(bodyHtml, baseUrl)
 
         return Pair(
             ThreadListPayload(
@@ -315,9 +336,84 @@ object DiscuzHtmlParser {
                 hasNextPage = hasNextPage,
                 totalPages = totalPages,
                 account = account,
+                filterTabs = filterTabs,
             ),
             challenge,
         )
+    }
+
+    private fun extractBoardFilterTabs(bodyHtml: String, baseUrl: String): List<BoardFilterTab> {
+        val currentFid = DiscuzUrls.extractFid(baseUrl)?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val standardLabels = setOf("全部", "最新", "热门", "热帖", "精华")
+        val ignoredLabels = setOf("下一页", "上一页", "返回", "发帖", "首页", "版块", "板块", "更多", "查看全部")
+        val spanStripRegex = Regex("""<(?:span|em|i)\b[^>]*>.*?</(?:span|em|i)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val pageStripRegex = Regex("""([?&])page=\d+""", RegexOption.IGNORE_CASE)
+
+        val discovered = LinkedHashMap<String, BoardFilterTab>()
+        for (a in ANCHOR_REGEX.findAll(bodyHtml)) {
+            val rawHref = a.groupValues[1]
+            if (rawHref.isBlank() || rawHref.startsWith("javascript:", true) || rawHref.startsWith("#")) continue
+            if (rawHref.contains("viewthread", true) || rawHref.contains("tid=", true)) continue
+            if (!rawHref.contains("forumdisplay", true) && !rawHref.contains("forum-", true)) continue
+
+            val absUrl = resolveUrl(decodeHtml(rawHref), baseUrl)
+            val hrefFid = DiscuzUrls.extractFid(absUrl)
+            if (hrefFid != currentFid) continue
+
+            val cleanUrl = pageStripRegex.replace(absUrl, "$1").replace("?&", "?").trimEnd('?', '&')
+            val strippedLabel = cleanText(spanStripRegex.replace(a.groupValues[2], ""))
+            val label = strippedLabel.ifBlank { cleanText(a.groupValues[2]) }
+            if (label.isBlank() || label.length > 16 || label.startsWith("#") || label in ignoredLabels || label.all { it.isDigit() }) {
+                continue
+            }
+
+            val isFilterLink = cleanUrl.contains("filter=", true) ||
+                cleanUrl.contains("orderby=", true) ||
+                cleanUrl.contains("typeid=", true) ||
+                cleanUrl.contains("digest=", true) ||
+                label in standardLabels
+            if (!isFilterLink) continue
+
+            val tabId = when {
+                label == "全部" -> "all"
+                else -> {
+                    val typeId = Regex("""typeid=(\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)?.groupValues?.getOrNull(1)
+                    val filter = Regex("""filter=([^&]+)""", RegexOption.IGNORE_CASE).find(cleanUrl)?.groupValues?.getOrNull(1)
+                    val orderby = Regex("""orderby=([^&]+)""", RegexOption.IGNORE_CASE).find(cleanUrl)?.groupValues?.getOrNull(1)
+                    when {
+                        typeId != null -> "type_$typeId"
+                        filter != null && orderby != null -> "filter_${filter}_$orderby"
+                        filter != null -> "filter_$filter"
+                        orderby != null -> "order_$orderby"
+                        else -> "tab_${label.hashCode()}"
+                    }
+                }
+            }
+            discovered.putIfAbsent(label, BoardFilterTab(id = tabId, label = label, filterUrl = cleanUrl))
+        }
+
+        if (discovered.isEmpty()) return emptyList()
+
+        val result = LinkedHashMap<String, BoardFilterTab>()
+        // Always anchor "全部" first
+        val allTab = discovered["全部"] ?: BoardFilterTab(
+            id = "all",
+            label = "全部",
+            filterUrl = DiscuzUrls.canonicalBoardUrl(currentFid, 1),
+        )
+        result["全部"] = allTab
+
+        // If page only exposed typeid tags (no 最新/热门/热帖/精华), prepend standard quick-sort tabs first
+        val hasStandardSortTabs = discovered.keys.any { it in setOf("最新", "热门", "热帖", "精华") }
+        if (!hasStandardSortTabs) {
+            DiscuzUrls.defaultBoardFilterTabs(currentFid).forEach { def ->
+                result.putIfAbsent(def.label, def)
+            }
+        }
+        discovered.forEach { (label, tab) ->
+            result.putIfAbsent(label, tab)
+        }
+        return result.values.toList()
     }
 
     fun parseBoards(html: String, baseUrl: String): Pair<List<ForumBoard>, Boolean> {
@@ -670,6 +766,13 @@ object DiscuzHtmlParser {
             .firstOrNull { it.groupValues[1].contains("action=reply") }
             ?.let { resolveUrl(decodeHtml(it.groupValues[1]), baseUrl) }.orEmpty()
 
+        val fid = DiscuzUrls.extractFid(boardUrl)
+            ?: DiscuzUrls.extractFid(replyUrl)
+            ?: Regex("""\bfid\s*=\s*['"]?(\d+)['"]?""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)
+                ?.takeIf { it != "0" }.orEmpty()
+        val formhash = extractFormhash(html)
+
         val challenge = isChallengePage(html) && floors.isEmpty()
 
         return Pair(
@@ -677,6 +780,8 @@ object DiscuzHtmlParser {
                 tid = tid,
                 title = threadTitle,
                 canonicalUrl = DiscuzUrls.canonicalThreadUrl(tid),
+                fid = fid,
+                formhash = formhash,
                 boardName = boardName,
                 boardUrl = boardUrl,
                 authorId = opAuthorId,

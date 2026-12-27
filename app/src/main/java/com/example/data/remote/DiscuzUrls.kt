@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.net.Uri
+import com.example.data.model.BoardFilterTab
 import com.example.data.model.FeedTab
 
 object DiscuzUrls {
@@ -78,6 +79,7 @@ object DiscuzUrls {
             return null
         }
         uri.getQueryParameter("tid")?.takeIf { it.isNotBlank() }?.let { return it }
+        uri.getQueryParameter("ptid")?.takeIf { it.isNotBlank() }?.let { return it }
         val match = Regex("thread-(\\d+)-\\d+-\\d+\\.html").find(url)
         return match?.groupValues?.getOrNull(1)
     }
@@ -117,5 +119,78 @@ object DiscuzUrls {
     fun canonicalBoardUrl(fid: String, page: Int = 1): String {
         val safePage = page.coerceAtLeast(1)
         return "${FORUM_BASE}forum.php?mod=forumdisplay&fid=${Uri.encode(fid)}&page=$safePage"
+    }
+
+    fun defaultBoardFilterTabs(fid: String): List<BoardFilterTab> {
+        val encodedFid = Uri.encode(fid)
+        val base = "${FORUM_BASE}forum.php?mod=forumdisplay&fid=$encodedFid"
+        return listOf(
+            BoardFilterTab(id = "all", label = "全部", filterUrl = base),
+            BoardFilterTab(id = "latest", label = "最新", filterUrl = "$base&filter=lastpost&orderby=lastpost"),
+            BoardFilterTab(id = "hot", label = "热门", filterUrl = "$base&filter=heat&orderby=heats"),
+            BoardFilterTab(id = "replies", label = "热帖", filterUrl = "$base&filter=reply&orderby=replies"),
+            BoardFilterTab(id = "digest", label = "精华", filterUrl = "$base&filter=digest&digest=1"),
+        )
+    }
+
+    fun withPage(url: String, page: Int): String {
+        val safePage = page.coerceAtLeast(1)
+        return try {
+            val uri = Uri.parse(url)
+            val builder = uri.buildUpon().clearQuery()
+            for (name in uri.queryParameterNames) {
+                if (!name.equals("page", ignoreCase = true)) {
+                    for (value in uri.getQueryParameters(name)) {
+                        builder.appendQueryParameter(name, value)
+                    }
+                }
+            }
+            builder.appendQueryParameter("page", safePage.toString())
+            builder.build().toString()
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    fun withQueryParam(url: String, key: String, value: String): String {
+        return try {
+            val uri = Uri.parse(url)
+            val builder = uri.buildUpon().clearQuery()
+            for (name in uri.queryParameterNames) {
+                if (!name.equals(key, ignoreCase = true)) {
+                    for (v in uri.getQueryParameters(name)) {
+                        builder.appendQueryParameter(name, v)
+                    }
+                }
+            }
+            builder.appendQueryParameter(key, value)
+            builder.build().toString()
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    fun replySubmitUrl(fid: String, tid: String): String {
+        val fidParam = if (fid.isNotBlank()) "fid=${Uri.encode(fid)}&" else ""
+        return "${FORUM_BASE}forum.php?mod=post&action=reply&${fidParam}tid=${Uri.encode(tid)}&extra=&replysubmit=yes&infloat=yes&handlekey=fastpost&inajax=1"
+    }
+
+    fun quotePrepUrl(fid: String, tid: String, pid: String): String {
+        val fidParam = if (fid.isNotBlank()) "fid=${Uri.encode(fid)}&" else ""
+        return "${FORUM_BASE}forum.php?mod=post&action=reply&${fidParam}tid=${Uri.encode(tid)}&repquote=${Uri.encode(pid)}&mobile=2"
+    }
+
+    fun myThreadsUrl(type: String = "thread", page: Int = 1): String {
+        val safePage = page.coerceAtLeast(1)
+        return "${FORUM_BASE}home.php?mod=space&do=thread&view=me&type=${Uri.encode(type)}&page=$safePage&mobile=2"
+    }
+
+    fun myNoticesUrl(isPm: Boolean = false, page: Int = 1): String {
+        val safePage = page.coerceAtLeast(1)
+        return if (isPm) {
+            "${FORUM_BASE}home.php?mod=space&do=pm&page=$safePage&mobile=2"
+        } else {
+            "${FORUM_BASE}home.php?mod=space&do=notice&page=$safePage&mobile=2"
+        }
     }
 }

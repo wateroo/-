@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,7 +16,12 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 sealed interface HttpFetchResult {
-    data class Success(val html: String, val finalUrl: String, val httpCode: Int = 200) : HttpFetchResult
+    data class Success(
+        val html: String,
+        val finalUrl: String,
+        val httpCode: Int = 200,
+        val charsetName: String = "UTF-8",
+    ) : HttpFetchResult
     data class Failure(
         val message: String,
         val isSslError: Boolean = false,
@@ -183,7 +189,7 @@ object DiscuzHttpClient {
                     ?: return@withContext HttpFetchResult.Failure("服务器返回空响应", httpCode = response.code)
                 val bytes = body.bytes()
                 val headerCharset = body.contentType()?.charset(null)
-                val html = decodeBytesSmart(bytes, headerCharset)
+                val (html, detectedCharset) = decodeBytesSmart(bytes, headerCharset)
 
                 if (!response.isSuccessful && html.isBlank()) {
                     return@withContext HttpFetchResult.Failure(
@@ -191,7 +197,12 @@ object DiscuzHttpClient {
                         httpCode = response.code,
                     )
                 }
-                HttpFetchResult.Success(html = html, finalUrl = finalUrl, httpCode = response.code)
+                HttpFetchResult.Success(
+                    html = html,
+                    finalUrl = finalUrl,
+                    httpCode = response.code,
+                    charsetName = detectedCharset.name(),
+                )
             }
         } catch (ssl: SSLException) {
             HttpFetchResult.Failure(
@@ -202,6 +213,83 @@ object DiscuzHttpClient {
             val msg = e.message?.takeIf { it.isNotBlank() } ?: "网络连接失败，请检查网络设置后重试。"
             HttpFetchResult.Failure(message = msg)
         }
+    }
+
+    suspend fun postForm(
+        url: String,
+        fields: Map<String, String>,
+        referer: String = DiscuzUrls.FORUM_BASE,
+        charsetName: String = "UTF-8",
+        useDesktopUa: Boolean = false,
+    ): HttpFetchResult = withContext(Dispatchers.IO) {
+        try {
+            val cookieHeader = getMergedCookieHeader(url)
+            val ua = if (useDesktopUa) DESKTOP_CHROME_UA else currentUserAgent
+            val targetCharset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+            val formBuilder = FormBody.Builder(targetCharset)
+            fields.forEach { (k, v) ->
+                formBuilder.add(k, v)
+            }
+
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .post(formBuilder.build())
+                .header("User-Agent", ua)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
+                .header("Origin", DiscuzUrls.BASE_ORIGIN)
+                .header("Referer", referer)
+                .header("X-Requested-With", "XMLHttpRequest")
+
+            if (cookieHeader.isNotBlank()) {
+                requestBuilder.header("Cookie", cookieHeader)
+            }
+
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                val finalUrl = response.request.url.toString()
+                syncCookiesToWebView(finalUrl, response.headers("Set-Cookie"))
+                val body = response.body
+                    ?: return@withContext HttpFetchResult.Failure("服务器返回空响应", httpCode = response.code)
+                val bytes = body.bytes()
+                val headerCharset = body.contentType()?.charset(null)
+                val (html, detectedCharset) = decodeBytesSmart(bytes, headerCharset)
+                HttpFetchResult.Success(
+                    html = html,
+                    finalUrl = finalUrl,
+                    httpCode = response.code,
+                    charsetName = detectedCharset.name(),
+                )
+            }
+        } catch (ssl: SSLException) {
+            HttpFetchResult.Failure(
+                message = "安全连接 (SSL/TLS) 握手失败，请重试或切换原网页回复。",
+                isSslError = true,
+            )
+        } catch (e: Exception) {
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: "提交请求失败，请检查网络连接。"
+            HttpFetchResult.Failure(message = msg)
+        }
+    }
+
+    suspend fun downloadBytes(
+        url: String,
+        referer: String = DiscuzUrls.FORUM_BASE,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cookieHeader = getMergedCookieHeader(url)
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", currentUserAgent)
+                .header("Referer", referer)
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            if (cookieHeader.isNotBlank()) {
+                requestBuilder.header("Cookie", cookieHeader)
+            }
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.bytes()
+            }
+        }.getOrNull()
     }
 
     fun hasDiscuzAuthCookie(): Boolean {
@@ -244,9 +332,10 @@ object DiscuzHttpClient {
         }
     }
 
-    private fun decodeBytesSmart(bytes: ByteArray, headerCharset: Charset?): String {
+    private fun decodeBytesSmart(bytes: ByteArray, headerCharset: Charset?): Pair<String, Charset> {
         if (headerCharset != null) {
-            return runCatching { String(bytes, headerCharset) }.getOrElse { String(bytes, Charsets.UTF_8) }
+            return runCatching { String(bytes, headerCharset) to headerCharset }
+                .getOrElse { String(bytes, Charsets.UTF_8) to Charsets.UTF_8 }
         }
         val headAscii = String(bytes, 0, bytes.size.coerceAtMost(2048), Charsets.ISO_8859_1)
         val metaCharsetMatch = Regex(
@@ -259,6 +348,6 @@ object DiscuzHttpClient {
             detectedName.contains("gb") -> runCatching { Charset.forName("GB18030") }.getOrDefault(Charsets.UTF_8)
             else -> runCatching { Charset.forName(detectedName) }.getOrDefault(Charsets.UTF_8)
         }
-        return String(bytes, targetCharset)
+        return String(bytes, targetCharset) to targetCharset
     }
 }

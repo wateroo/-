@@ -42,6 +42,8 @@ val AmbientGlowSecondaryDark = Color(0x0DFFFFFF)
 
 // Minimal semantic accents only (iOS system colors)
 val IosAmber = Color(0xFFFF9500)
+val IosAmberInkLight = Color(0xFFB35300)
+val IosAmberInkDark = Color(0xFFFFB340)
 val IosGreen = Color(0xFF34C759)
 val IosRedLight = Color(0xFFFF3B30)
 val IosRedDark = Color(0xFFFF453A)
