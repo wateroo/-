@@ -29,8 +29,37 @@ data class ThreadListPayload(
  */
 class ForumSessionEngine(private val appContext: Context) {
 
-    suspend fun fetchThreadList(url: String): LoadResult<ThreadListPayload> {
-        return when (val http = DiscuzHttpClient.fetchHtml(url)) {
+    init {
+        DiscuzHttpClient.init(appContext)
+    }
+
+    suspend fun fetchBoardThreadList(fid: String, page: Int): LoadResult<ThreadListPayload> {
+        val candidates = listOf(
+            DiscuzUrls.boardUrlVariant(fid, page, "2"),
+            DiscuzUrls.boardUrlVariant(fid, page, "1"),
+        )
+        var lastError: LoadResult.Error? = null
+        for (targetUrl in candidates) {
+            when (val res = fetchThreadList(targetUrl, useDesktopUa = false)) {
+                is LoadResult.Success -> return res
+                is LoadResult.Error -> {
+                    lastError = res
+                    // Immediately stop on slider/WAF challenge or SSL error to avoid aggravating rate limits
+                    if (res.isChallenge || res.message.contains("SSL/TLS", ignoreCase = true)) {
+                        return res
+                    }
+                }
+            }
+        }
+        return lastError ?: LoadResult.Error(
+            message = "未能加载该板块帖子列表，可点击原网页查看。",
+            url = DiscuzUrls.boardUrl(fid, page),
+            isChallenge = false,
+        )
+    }
+
+    suspend fun fetchThreadList(url: String, useDesktopUa: Boolean = false): LoadResult<ThreadListPayload> {
+        return when (val http = DiscuzHttpClient.fetchHtml(url, useDesktopUa = useDesktopUa)) {
             is HttpFetchResult.Failure -> {
                 LoadResult.Error(message = http.message, url = url, isChallenge = false)
             }
@@ -40,7 +69,7 @@ class ForumSessionEngine(private val appContext: Context) {
                 when {
                     payload.items.isNotEmpty() && !isChallenge -> LoadResult.Success(payload)
                     isChallenge -> LoadResult.Error(
-                        message = "论坛触发了安全验证，请点击下方按钮在原网页完成验证后返回。",
+                        message = "论坛触发了滑块/安全验证，请点击下方按钮在原网页完成验证后返回。",
                         url = http.finalUrl,
                         isChallenge = true,
                     )
@@ -67,34 +96,70 @@ class ForumSessionEngine(private val appContext: Context) {
         }
     }
 
-    suspend fun fetchBoards(url: String = DiscuzUrls.FORUM_HOME): LoadResult<List<ForumBoard>> {
-        return when (val http = DiscuzHttpClient.fetchHtml(url)) {
-            is HttpFetchResult.Failure -> {
-                LoadResult.Error(message = http.message, url = url, isChallenge = false)
-            }
+    suspend fun fetchBoards(): LoadResult<List<ForumBoard>> {
+        // Keep the same mobile UA and stop immediately on WAF challenges to avoid triggering repeated sliders
+        val candidates = listOf(
+            DiscuzUrls.BOARD_LIST_URL,
+            DiscuzUrls.FORUM_HOME,
+        )
+        var bestSmallBoards: List<ForumBoard> = emptyList()
+        var lastTitle = ""
+        var lastStatus = 200
+        var lastUrl = DiscuzUrls.BOARD_LIST_URL
+        var lastFailureMsg = ""
 
-            is HttpFetchResult.Success -> {
-                val (boards, isChallenge) = DiscuzHtmlParser.parseBoards(http.html, http.finalUrl)
-                when {
-                    boards.isNotEmpty() && !isChallenge -> LoadResult.Success(boards)
-                    isChallenge -> LoadResult.Error(
-                        message = "需要完成网页验证后才能同步板块目录。",
-                        url = http.finalUrl,
-                        isChallenge = true,
-                    )
-                    http.httpCode !in 200..299 -> LoadResult.Error(
-                        message = "论坛返回状态码 ${http.httpCode}，请稍后重试或打开原网页。",
-                        url = http.finalUrl,
-                        isChallenge = false,
-                    )
-                    else -> LoadResult.Error(
-                        message = "暂未提取到板块结构，可点击重试或打开原网页完成验证。",
-                        url = http.finalUrl,
-                        isChallenge = true,
-                    )
+        for (targetUrl in candidates) {
+            when (val http = DiscuzHttpClient.fetchHtml(targetUrl, useDesktopUa = false)) {
+                is HttpFetchResult.Failure -> {
+                    lastFailureMsg = http.message
+                    lastUrl = targetUrl
+                    if (http.isSslError) {
+                        return LoadResult.Error(
+                            message = http.message,
+                            url = targetUrl,
+                            isChallenge = false,
+                        )
+                    }
+                }
+
+                is HttpFetchResult.Success -> {
+                    lastUrl = http.finalUrl
+                    lastStatus = http.httpCode
+                    lastTitle = DiscuzHtmlParser.extractPageTitle(http.html)
+                    val (boards, isChallenge) = DiscuzHtmlParser.parseBoards(http.html, http.finalUrl)
+                    if (isChallenge && boards.isEmpty()) {
+                        return LoadResult.Error(
+                            message = "论坛触发了滑块/安全验证，请打开原网页完成验证后自动同步板块。",
+                            url = http.finalUrl,
+                            isChallenge = true,
+                        )
+                    }
+
+                    if (boards.size >= 3) {
+                        return LoadResult.Success(boards)
+                    }
+                    if (boards.size > bestSmallBoards.size) {
+                        bestSmallBoards = boards
+                    }
                 }
             }
         }
+
+        if (bestSmallBoards.isNotEmpty()) {
+            return LoadResult.Success(bestSmallBoards)
+        }
+
+        val message = when {
+            lastStatus !in 200..299 -> "论坛返回状态码 $lastStatus，请稍后重试或打开原网页。"
+            lastFailureMsg.isNotBlank() -> lastFailureMsg
+            lastTitle.isNotBlank() -> "未从「$lastTitle」提取到板块目录，可打开原网页浏览。"
+            else -> "暂未提取到板块结构，可点击重试或打开原网页完成验证。"
+        }
+        return LoadResult.Error(
+            message = message,
+            url = lastUrl,
+            isChallenge = lastTitle.isNotBlank(),
+        )
     }
 
     suspend fun fetchThreadDetail(

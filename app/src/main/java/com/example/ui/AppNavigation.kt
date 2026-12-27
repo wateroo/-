@@ -242,6 +242,7 @@ fun EnshanApp(viewModel: MainViewModel) {
                             onCopyLink = { url -> copyToClipboard(url, "链接已复制到剪贴板") },
                             onShareLink = shareLink,
                             onSessionUpdated = viewModel::onWebSessionUpdated,
+                            onBoardsExtracted = viewModel::saveExtractedBoards,
                         )
                     }
                 }

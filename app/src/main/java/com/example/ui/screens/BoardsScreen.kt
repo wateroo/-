@@ -116,7 +116,7 @@ fun BoardsScreen(
                     GlassIconButton(
                         icon = Icons.Rounded.Language,
                         contentDescription = "在原网页查看板块",
-                        onClick = { onOpenWeb(DiscuzUrls.FORUM_HOME) },
+                        onClick = { onOpenWeb(DiscuzUrls.BOARD_LIST_URL) },
                     )
                     if (state.isSyncing) {
                         Box(
@@ -168,11 +168,11 @@ fun BoardsScreen(
                             ?: "从实时论坛首页提取最新板块结构并缓存至本地。",
                         primaryActionLabel = if (state.isChallenge) "打开原网页" else "立即同步",
                         onPrimaryAction = {
-                            if (state.isChallenge) onOpenWeb(DiscuzUrls.FORUM_HOME) else onSync()
+                            if (state.isChallenge) onOpenWeb(DiscuzUrls.BOARD_LIST_URL) else onSync()
                         },
                         secondaryActionLabel = if (state.isChallenge) "重试同步" else "原网页浏览",
                         onSecondaryAction = {
-                            if (state.isChallenge) onSync() else onOpenWeb(DiscuzUrls.FORUM_HOME)
+                            if (state.isChallenge) onSync() else onOpenWeb(DiscuzUrls.BOARD_LIST_URL)
                         },
                     )
                 }

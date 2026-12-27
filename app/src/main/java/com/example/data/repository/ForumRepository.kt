@@ -49,7 +49,7 @@ class ForumRepository(
         engine.fetchThreadList(DiscuzUrls.feedUrl(tab, page))
 
     suspend fun loadBoardFeed(fid: String, page: Int): LoadResult<ThreadListPayload> =
-        engine.fetchThreadList(DiscuzUrls.boardUrl(fid, page))
+        engine.fetchBoardThreadList(fid, page)
 
     suspend fun loadSearch(keyword: String, page: Int): LoadResult<ThreadListPayload> =
         engine.fetchThreadList(DiscuzUrls.searchUrl(keyword, page))
@@ -58,23 +58,28 @@ class ForumRepository(
         engine.fetchThreadDetail(tid, page, authorId)
 
     suspend fun syncBoards(): LoadResult<List<ForumBoard>> {
-        val result = engine.fetchBoards(DiscuzUrls.FORUM_HOME)
+        val result = engine.fetchBoards()
         if (result is LoadResult.Success && result.data.isNotEmpty()) {
-            val pinnedIds = dao.getPinnedBoardIds().toSet()
-            val entities = result.data.map { board ->
-                ForumBoardEntity(
-                    fid = board.fid,
-                    url = board.url,
-                    name = board.name,
-                    groupName = board.groupName,
-                    summary = board.summary,
-                    isPinned = board.fid in pinnedIds,
-                    lastSyncedAt = board.lastSyncedAt,
-                )
-            }
-            dao.upsertBoards(entities)
+            saveBoards(result.data)
         }
         return result
+    }
+
+    suspend fun saveBoards(boards: List<ForumBoard>) {
+        if (boards.isEmpty()) return
+        val pinnedIds = dao.getPinnedBoardIds().toSet()
+        val entities = boards.map { board ->
+            ForumBoardEntity(
+                fid = board.fid,
+                url = board.url,
+                name = board.name,
+                groupName = board.groupName,
+                summary = board.summary,
+                isPinned = board.fid in pinnedIds,
+                lastSyncedAt = board.lastSyncedAt,
+            )
+        }
+        dao.upsertBoards(entities)
     }
 
     suspend fun toggleBoardPinned(board: ForumBoard) {

@@ -35,10 +35,48 @@ object DiscuzHttpClient {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/128.0.6613.127 Mobile Safari/537.36"
 
+    const val DESKTOP_CHROME_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    private const val PREFS_NAME = "enshan_http_session"
+    private const val KEY_USER_AGENT = "real_user_agent"
+    private const val KEY_COOKIE_HEADER = "cookie_header"
+
+    @Volatile
+    private var appPrefs: android.content.SharedPreferences? = null
+
+    @Volatile
+    private var currentUserAgent: String = MOBILE_CHROME_UA
+
     @Volatile
     private var webViewSessionActive: Boolean = false
 
     private val memoryCookies = ConcurrentHashMap<String, MutableMap<String, Cookie>>()
+    private val persistedCookieMap = ConcurrentHashMap<String, String>()
+
+    fun init(context: android.content.Context) {
+        if (appPrefs != null) return
+        synchronized(this) {
+            if (appPrefs != null) return
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            appPrefs = prefs
+            prefs.getString(KEY_USER_AGENT, null)?.takeIf { it.isNotBlank() }?.let {
+                currentUserAgent = it
+            }
+            val savedCookies = prefs.getString(KEY_COOKIE_HEADER, null).orEmpty()
+            parseCookieStringInto(savedCookies, persistedCookieMap)
+        }
+    }
+
+    fun updateUserAgent(ua: String?) {
+        val cleaned = ua?.trim().orEmpty()
+        if (cleaned.isBlank() || cleaned == currentUserAgent) return
+        currentUserAgent = cleaned
+        appPrefs?.edit()?.putString(KEY_USER_AGENT, cleaned)?.apply()
+    }
+
+    fun getEffectiveUserAgent(): String = currentUserAgent
 
     fun markWebViewSessionActive() {
         webViewSessionActive = true
@@ -46,11 +84,50 @@ object DiscuzHttpClient {
 
     fun isWebViewSessionActive(): Boolean = webViewSessionActive
 
+    fun snapshotWebViewCookies(url: String = DiscuzUrls.FORUM_HOME) {
+        if (!webViewSessionActive) return
+        val merged = getMergedCookieHeader(url)
+        if (merged.isNotBlank()) {
+            parseCookieStringInto(merged, persistedCookieMap)
+            persistCurrentCookies()
+        }
+    }
+
+    private fun parseCookieStringInto(raw: String, target: MutableMap<String, String>) {
+        if (raw.isBlank()) return
+        raw.split(';').forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val name = part.substring(0, idx).trim()
+                val value = part.substring(idx + 1).trim()
+                if (name.isNotEmpty() && !value.equals("deleted", ignoreCase = true)) {
+                    target[name] = value
+                } else if (name.isNotEmpty() && value.equals("deleted", ignoreCase = true)) {
+                    target.remove(name)
+                }
+            }
+        }
+    }
+
+    private fun persistCurrentCookies() {
+        if (persistedCookieMap.isEmpty()) return
+        val serialized = persistedCookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        appPrefs?.edit()?.putString(KEY_COOKIE_HEADER, serialized)?.apply()
+    }
+
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             if (cookies.isEmpty()) return
             val bucket = memoryCookies.getOrPut(url.host) { ConcurrentHashMap() }
-            cookies.forEach { bucket[it.name] = it }
+            cookies.forEach { cookie ->
+                bucket[cookie.name] = cookie
+                if (cookie.value.equals("deleted", ignoreCase = true) || cookie.value.isBlank()) {
+                    persistedCookieMap.remove(cookie.name)
+                } else {
+                    persistedCookieMap[cookie.name] = cookie.value
+                }
+            }
+            persistCurrentCookies()
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -75,21 +152,22 @@ object DiscuzHttpClient {
             .build()
     }
 
-    suspend fun fetchHtml(url: String): HttpFetchResult = withContext(Dispatchers.IO) {
+    suspend fun fetchHtml(url: String, useDesktopUa: Boolean = false): HttpFetchResult = withContext(Dispatchers.IO) {
         try {
-            val cookieHeader = if (webViewSessionActive) {
-                getMergedCookieHeader(url)
-            } else {
-                ""
-            }
+            val cookieHeader = getMergedCookieHeader(url)
+            val ua = if (useDesktopUa) DESKTOP_CHROME_UA else currentUserAgent
 
             val requestBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", MOBILE_CHROME_UA)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("User-Agent", ua)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
                 .header("Referer", DiscuzUrls.FORUM_BASE)
-                .header("Cache-Control", "no-cache")
+                .header("Upgrade-Insecure-Requests", "1")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "same-origin")
+                .header("Sec-Fetch-User", "?1")
 
             if (cookieHeader.isNotBlank()) {
                 requestBuilder.header("Cookie", cookieHeader)
@@ -124,7 +202,6 @@ object DiscuzHttpClient {
     }
 
     fun hasDiscuzAuthCookie(): Boolean {
-        if (!webViewSessionActive) return false
         val merged = getMergedCookieHeader(DiscuzUrls.MY_PROFILE_URL)
         if (merged.isBlank()) return false
         return Regex("""(?:^|;\s*)[a-zA-Z0-9_]*_auth=([^;\s]+)""")
@@ -136,19 +213,16 @@ object DiscuzHttpClient {
     }
 
     private fun getMergedCookieHeader(url: String): String {
-        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
         val ordered = LinkedHashMap<String, String>()
-        // Load broader origins first, then more specific URL so specific cookies win
-        listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
-            val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
-            raw.split(';').forEach { part ->
-                val idx = part.indexOf('=')
-                if (idx > 0) {
-                    val name = part.substring(0, idx).trim()
-                    val value = part.substring(idx + 1).trim()
-                    if (name.isNotEmpty() && !value.equals("deleted", ignoreCase = true)) {
-                        ordered[name] = value
-                    }
+        // Start from persisted cookie snapshot so cold start sends saved login & WAF clearance cookies
+        ordered.putAll(persistedCookieMap)
+        if (webViewSessionActive) {
+            val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+            if (cm != null) {
+                // Load broader origins first, then more specific URL so specific cookies win
+                listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
+                    val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
+                    parseCookieStringInto(raw, ordered)
                 }
             }
         }

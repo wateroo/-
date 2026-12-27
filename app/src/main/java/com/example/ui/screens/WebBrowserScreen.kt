@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AccountInfo
+import com.example.data.model.ForumBoard
+import com.example.data.remote.DiscuzHtmlParser
 import com.example.data.remote.DiscuzHttpClient
 import com.example.data.remote.DiscuzScripts
 import com.example.data.remote.DiscuzUrls
@@ -90,6 +92,7 @@ fun WebBrowserScreen(
     onCopyLink: (String) -> Unit,
     onShareLink: (String, String) -> Unit,
     onSessionUpdated: (AccountInfo?) -> Unit,
+    onBoardsExtracted: (List<ForumBoard>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val glass = EnshanGlass.palette
@@ -112,7 +115,10 @@ fun WebBrowserScreen(
             hasReturned = true
             pendingReturnRunnable?.let(mainHandler::removeCallbacks)
             pendingReturnRunnable = null
-            runCatching { CookieManager.getInstance().flush() }
+            if (DiscuzHttpClient.isWebViewSessionActive()) {
+                runCatching { CookieManager.getInstance().flush() }
+                DiscuzHttpClient.snapshotWebViewCookies(currentUrl)
+            }
             onSessionUpdated(accountHint)
             onBack()
         }
@@ -185,8 +191,14 @@ fun WebBrowserScreen(
             pendingReturnRunnable = null
             filePathCallback?.onReceiveValue(null)
             filePathCallback = null
-            runCatching { CookieManager.getInstance().flush() }
-            webViewRef?.destroy()
+            if (DiscuzHttpClient.isWebViewSessionActive()) {
+                runCatching { CookieManager.getInstance().flush() }
+                DiscuzHttpClient.snapshotWebViewCookies(currentUrl)
+            }
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -282,7 +294,8 @@ fun WebBrowserScreen(
                         settings.textZoom = fontSizePercent.coerceIn(80, 150)
                         settings.allowFileAccess = false
                         settings.allowContentAccess = true
-                        settings.userAgentString = DiscuzHttpClient.MOBILE_CHROME_UA
+                        // Keep WebView's genuine Chromium UA so Sec-CH-UA matches and doesn't trigger sliders
+                        DiscuzHttpClient.updateUserAgent(settings.userAgentString)
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         DiscuzHttpClient.markWebViewSessionActive()
                         CookieManager.getInstance().setAcceptCookie(true)
@@ -367,6 +380,7 @@ fun WebBrowserScreen(
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
                                 CookieManager.getInstance().flush()
+                                DiscuzHttpClient.snapshotWebViewCookies(u)
                                 view?.evaluateJavascript(
                                     DiscuzScripts.buildWebCssInjectionJs(
                                         isDark = isDark,
@@ -374,6 +388,23 @@ fun WebBrowserScreen(
                                     ),
                                     null,
                                 )
+
+                                // If the user is on the forum board list / home page, harvest boards from the live DOM
+                                if (u.contains("forum.php", ignoreCase = true) &&
+                                    !u.contains("mod=viewthread", ignoreCase = true) &&
+                                    !u.contains("mod=forumdisplay", ignoreCase = true) &&
+                                    !u.contains("logging", ignoreCase = true)
+                                ) {
+                                    view?.evaluateJavascript("document.documentElement.outerHTML") { rawHtml ->
+                                        val html = decodeJsString(rawHtml)
+                                        if (!html.isNullOrBlank()) {
+                                            val (boards, _) = DiscuzHtmlParser.parseBoards(html, u)
+                                            if (boards.size >= 3) {
+                                                onBoardsExtracted(boards)
+                                            }
+                                        }
+                                    }
+                                }
 
                                 // Automatic login completion detection & return to app
                                 val isLoginFlow = initialUrl.contains("logging", ignoreCase = true)
@@ -553,10 +584,18 @@ private val EXTRACT_ACCOUNT_JS = """
 })();
 """.trimIndent()
 
-private fun parseDomAccount(rawJsResult: String?): AccountInfo? {
+private fun decodeJsString(rawJsResult: String?): String? {
     if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return null
     return try {
-        val decoded = JSONObject("{\"v\":$rawJsResult}").getString("v")
+        JSONObject("{\"v\":$rawJsResult}").getString("v")
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun parseDomAccount(rawJsResult: String?): AccountInfo? {
+    val decoded = decodeJsString(rawJsResult) ?: return null
+    return try {
         val obj = JSONObject(decoded)
         val loggedIn = obj.optBoolean("isLoggedIn", false)
         if (!loggedIn) return null

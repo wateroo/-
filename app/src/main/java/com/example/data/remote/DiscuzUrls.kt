@@ -7,6 +7,9 @@ object DiscuzUrls {
     const val BASE_ORIGIN = "https://www.right.com.cn"
     const val FORUM_BASE = "$BASE_ORIGIN/forum/"
     const val FORUM_HOME = "${FORUM_BASE}forum.php?mobile=2"
+    const val BOARD_LIST_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=2"
+    const val BOARD_LIST_SIMPLE_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=1"
+    const val BOARD_LIST_DESKTOP_URL = "${FORUM_BASE}forum.php?forumlist=1&mobile=no"
     const val LOGIN_URL = "${FORUM_BASE}member.php?mod=logging&action=login&mobile=2"
     const val NOTICE_URL = "${FORUM_BASE}home.php?mod=space&do=notice&mobile=2"
     const val MY_THREADS_URL = "${FORUM_BASE}home.php?mod=space&do=thread&view=me&mobile=2"
@@ -22,6 +25,11 @@ object DiscuzUrls {
     fun boardUrl(fid: String, page: Int = 1): String {
         val safePage = page.coerceAtLeast(1)
         return "${FORUM_BASE}forum.php?mod=forumdisplay&fid=${Uri.encode(fid)}&page=$safePage&mobile=2"
+    }
+
+    fun boardUrlVariant(fid: String, page: Int = 1, mobileParam: String): String {
+        val safePage = page.coerceAtLeast(1)
+        return "${FORUM_BASE}forum.php?mod=forumdisplay&fid=${Uri.encode(fid)}&page=$safePage&mobile=$mobileParam"
     }
 
     fun threadUrl(tid: String, page: Int = 1, authorId: String? = null): String {

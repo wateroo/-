@@ -180,6 +180,20 @@ fun BoardFeedScreen(
                         }
                     }
 
+                    state.items.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            GlassStatusCard(
+                                icon = Icons.Rounded.WifiOff,
+                                title = "暂无可显示的帖子",
+                                subtitle = "当前板块可能仅对特定权限可见，或需在原网页完成验证。",
+                                primaryActionLabel = "打开原网页",
+                                onPrimaryAction = { onOpenWeb(DiscuzUrls.boardUrl(state.fid, 1)) },
+                                secondaryActionLabel = "重试",
+                                onSecondaryAction = onRefresh,
+                            )
+                        }
+                    }
+
                     else -> {
                         LazyColumn(
                             state = listState,

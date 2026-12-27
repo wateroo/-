@@ -14,8 +14,12 @@ import com.example.data.model.ThreadSummary
  */
 object DiscuzHtmlParser {
 
-    private val CHALLENGE_REGEX = Regex(
-        "Checking your browser|Attention Required|Verify you are human|人机验证|安全验证|安全检测|访问过于频繁|Just a moment|cf-browser-verification|__jsluid|acw_sc__v2|请开启\\s*JavaScript|正在跳转",
+    private val CHALLENGE_SCRIPT_REGEX = Regex(
+        "cf-browser-verification|__jsluid|acw_sc__v2|Just a moment|tcaptcha|geetest|nc_1_n1z|awsc\\.js",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CHALLENGE_TEXT_REGEX = Regex(
+        "Checking your browser|Attention Required|Verify you are human|人机验证|安全验证|安全检测|滑块验证|滑动验证|拖动滑块|访问过于频繁|请开启\\s*JavaScript|正在跳转",
         RegexOption.IGNORE_CASE,
     )
     private val TAG_REGEX = Regex("<[^>]+>", RegexOption.DOT_MATCHES_ALL)
@@ -28,8 +32,13 @@ object DiscuzHtmlParser {
     private val IMG_TAG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
 
     fun isChallengePage(html: String): Boolean {
-        val sample = html.take(4000)
-        return CHALLENGE_REGEX.containsMatchIn(sample)
+        if (CHALLENGE_SCRIPT_REGEX.containsMatchIn(html.take(6000))) return true
+        val stripped = SCRIPT_STYLE_REGEX.replace(html, "")
+        val visibleText = cleanText(stripped.take(4000))
+        if (visibleText.length < 600 && CHALLENGE_TEXT_REGEX.containsMatchIn(visibleText)) {
+            return true
+        }
+        return false
     }
 
     fun extractPageTitle(html: String): String =
@@ -183,52 +192,106 @@ object DiscuzHtmlParser {
         val boards = mutableListOf<ForumBoard>()
         val now = System.currentTimeMillis()
 
-        // Match group sections <div class="bm ...">
-        val sectionRegex = Regex(
-            """<div\b[^>]*class=["'][^"']*\b(?:bm|category|sub_forum)\b[^"']*["'][^>]*>(.*?)</div>\s*(?=<div\b[^>]*class=["'][^"']*\b(?:bm|category)\b|</body>|$)""",
+        val ignoredNames = setOf(
+            "首页", "论坛", "板块", "版块", "更多", "返回", "发帖", "登录", "注册", "导读", "热帖", "最新", "精华",
+        )
+        val headerBlockRegex = Regex(
+            """<div\b[^>]*class=["'][^"']*\b(?:subforumshow|bm_h|cat_title|catlist_h|forumlist_h)\b[^"']*["'][^>]*>(.*?)</div>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
-        val headerRegex = Regex("""<h[23][^>]*>(.*?)</h[23]>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val headingRegex = Regex(
+            """<h[1-4][^>]*>(.*?)</h[1-4]>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val innerTitleRegex = Regex(
+            """<(?:h[2-4]|strong|b)\b[^>]*>(.*?)</(?:h[2-4]|strong|b)>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val innerDescRegex = Regex(
+            """<(?:p|small)\b[^>]*>(.*?)</(?:p|small)>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val noiseTagRegex = Regex(
+            """<(?:span|em|p|small)\b[^>]*class=["'][^"']*(?:num|today|reply|desc|xg1|sub_num)[^"']*["'][^>]*>.*?</(?:span|em|p|small)>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
 
-        fun addBoard(href: String, rawLabel: String, group: String) {
+        fun isBoardHref(rawHref: String): Boolean {
+            val h = rawHref.lowercase()
+            if (h.startsWith("javascript:") || h.startsWith("#")) return false
+            return h.contains("mod=forumdisplay") || h.contains("forum-")
+        }
+
+        fun extractGroupName(headerInner: String): String {
+            val fromHeading = headingRegex.find(headerInner)?.groupValues?.getOrNull(1)
+            val candidate = (fromHeading ?: headerInner)
+                .let(::cleanText)
+                .replace(">", "")
+                .replace("»", "")
+                .replace("+", "")
+                .trim()
+            return if (candidate.length in 1..32 && candidate !in ignoredNames) candidate else "综合版块"
+        }
+
+        fun addBoard(href: String, rawLabel: String, group: String, extraSummary: String = "") {
+            if (!isBoardHref(href)) return
             val absUrl = resolveUrl(decodeHtml(href), baseUrl)
             val fid = DiscuzUrls.extractFid(absUrl) ?: return
-            if (!seen.add(fid)) return
-            val summary = NUM_SPAN_REGEX.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
-            val name = cleanText(NUM_SPAN_REGEX.replace(rawLabel, ""))
-            if (name.length < 2 || name.length > 36) return
-            if (name in setOf("首页", "论坛", "板块", "版块", "更多", "返回")) return
+            if (fid == "0" || !seen.add(fid)) return
+
+            val summaryFromNum = NUM_SPAN_REGEX.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+            val summaryFromDesc = innerDescRegex.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+            val summary = summaryFromNum.ifBlank { summaryFromDesc }.ifBlank { extraSummary }
+
+            val headingTitle = innerTitleRegex.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+            val strippedLabel = noiseTagRegex.replace(NUM_SPAN_REGEX.replace(rawLabel, ""), "")
+            val rawName = headingTitle.ifBlank { cleanText(innerDescRegex.replace(strippedLabel, "")) }
+            val name = rawName
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
+                .take(60)
+                .trim()
+
+            if (name.length < 2 || name in ignoredNames || name.all { it.isDigit() }) return
             boards.add(
                 ForumBoard(
                     fid = fid,
                     url = absUrl,
                     name = name,
                     groupName = group.ifBlank { "综合版块" },
-                    summary = summary,
+                    summary = if (summary == name) "" else summary,
                     lastSyncedAt = now,
                 ),
             )
         }
 
-        for (sec in sectionRegex.findAll(bodyHtml)) {
-            val content = sec.groupValues[1]
-            val group = headerRegex.find(content)?.groupValues?.getOrNull(1)
-                ?.let { cleanText(it).replace(">", "").replace("»", "").trim() }
-                ?.takeIf { it.isNotBlank() && it.length <= 24 } ?: "综合版块"
-            for (a in ANCHOR_REGEX.findAll(content)) {
-                val href = a.groupValues[1]
-                if (href.contains("forumdisplay") || href.contains("forum-")) {
-                    addBoard(href, a.groupValues[2], group)
+        // Strategy 1: Walk Discuz header blocks (<div class="subforumshow|bm_h|...">) and slice until next header
+        val headers = headerBlockRegex.findAll(bodyHtml).toList()
+        if (headers.isNotEmpty()) {
+            for (i in headers.indices) {
+                val hdr = headers[i]
+                val groupName = extractGroupName(hdr.groupValues[1])
+                val sliceStart = hdr.range.last + 1
+                val sliceEnd = if (i + 1 < headers.size) headers[i + 1].range.first else bodyHtml.length
+                if (sliceStart >= sliceEnd) continue
+                val chunk = bodyHtml.substring(sliceStart, sliceEnd)
+
+                for (a in ANCHOR_REGEX.findAll(chunk)) {
+                    val href = a.groupValues[1]
+                    if (isBoardHref(href)) {
+                        addBoard(href, a.groupValues[2], groupName)
+                    }
                 }
             }
         }
 
-        if (boards.size < 3) {
-            for (a in ANCHOR_REGEX.findAll(bodyHtml)) {
-                val href = a.groupValues[1]
-                if (href.contains("forumdisplay") || href.contains("forum-")) {
-                    addBoard(href, a.groupValues[2], "全部版块")
-                }
+        // Strategy 2: Catch-all scan across entire body HTML (handles X3.5/custom/simple mobile templates)
+        for (a in ANCHOR_REGEX.findAll(bodyHtml)) {
+            val href = a.groupValues[1]
+            if (isBoardHref(href)) {
+                addBoard(href, a.groupValues[2], if (boards.isEmpty()) "全部版块" else "其他版块")
             }
         }
 

@@ -300,6 +300,16 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
         }
     }
 
+    fun saveExtractedBoards(boards: List<ForumBoard>) {
+        if (boards.isEmpty()) return
+        viewModelScope.launch {
+            repository.saveBoards(boards)
+            _boardsSyncState.update {
+                it.copy(isSyncing = false, errorMessage = null, isChallenge = false)
+            }
+        }
+    }
+
     fun toggleBoardPin(board: ForumBoard) {
         viewModelScope.launch {
             repository.toggleBoardPinned(board)
@@ -560,25 +570,38 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
         }
 
         viewModelScope.launch {
-            val fetched = repository.fetchAccountInfo()
-            if (fetched.isLoggedIn) {
-                val cur = _account.value
-                val merged = AccountInfo(
-                    isLoggedIn = true,
-                    username = fetched.username.ifBlank { cur.username },
-                    uid = fetched.uid.ifBlank { cur.uid },
-                    noticeCount = maxOf(fetched.noticeCount, cur.noticeCount),
-                    avatarUrl = fetched.avatarUrl.ifBlank { cur.avatarUrl },
-                )
-                _account.value = merged
-                if (!wasLoggedIn) {
-                    val label = merged.username.ifBlank {
-                        if (merged.uid.isNotBlank()) "UID ${merged.uid}" else "恩山账号"
+            val needAccountFetch = !(domAccount != null &&
+                domAccount.isLoggedIn &&
+                domAccount.username.isNotBlank() &&
+                domAccount.uid.isNotBlank())
+
+            if (needAccountFetch) {
+                val fetched = repository.fetchAccountInfo()
+                if (fetched.isLoggedIn) {
+                    val cur = _account.value
+                    val merged = AccountInfo(
+                        isLoggedIn = true,
+                        username = fetched.username.ifBlank { cur.username },
+                        uid = fetched.uid.ifBlank { cur.uid },
+                        noticeCount = maxOf(fetched.noticeCount, cur.noticeCount),
+                        avatarUrl = fetched.avatarUrl.ifBlank { cur.avatarUrl },
+                    )
+                    _account.value = merged
+                    if (!wasLoggedIn) {
+                        val label = merged.username.ifBlank {
+                            if (merged.uid.isNotBlank()) "UID ${merged.uid}" else "恩山账号"
+                        }
+                        emitToast("已登录：$label")
+                    }
+                } else if (domAccount?.isLoggedIn != true) {
+                    _account.value = AccountInfo()
+                } else if (!wasLoggedIn) {
+                    val cur = _account.value
+                    val label = cur.username.ifBlank {
+                        if (cur.uid.isNotBlank()) "UID ${cur.uid}" else "恩山账号"
                     }
                     emitToast("已登录：$label")
                 }
-            } else if (domAccount?.isLoggedIn != true) {
-                _account.value = AccountInfo()
             } else if (!wasLoggedIn) {
                 val cur = _account.value
                 val label = cur.username.ifBlank {
@@ -587,21 +610,22 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
                 emitToast("已登录：$label")
             }
 
-            // Refresh feed silently with synced cookies without clobbering account info
-            when (val res = repository.loadFeed(_feedState.value.activeTab, 1)) {
-                is LoadResult.Success -> {
-                    val feedAcc = res.data.account
-                    if (feedAcc.isLoggedIn) {
-                        val cur = _account.value
-                        _account.value = AccountInfo(
-                            isLoggedIn = true,
-                            username = cur.username.ifBlank { feedAcc.username },
-                            uid = cur.uid.ifBlank { feedAcc.uid },
-                            noticeCount = maxOf(cur.noticeCount, feedAcc.noticeCount),
-                            avatarUrl = cur.avatarUrl.ifBlank { feedAcc.avatarUrl },
-                        )
-                    }
-                    if (_feedState.value.items.isEmpty()) {
+            // Avoid blasting multiple concurrent requests right after returning from a slider/login page
+            var hitChallenge = false
+            if (_feedState.value.items.isEmpty()) {
+                when (val res = repository.loadFeed(_feedState.value.activeTab, 1)) {
+                    is LoadResult.Success -> {
+                        val feedAcc = res.data.account
+                        if (feedAcc.isLoggedIn) {
+                            val cur = _account.value
+                            _account.value = AccountInfo(
+                                isLoggedIn = true,
+                                username = cur.username.ifBlank { feedAcc.username },
+                                uid = cur.uid.ifBlank { feedAcc.uid },
+                                noticeCount = maxOf(cur.noticeCount, feedAcc.noticeCount),
+                                avatarUrl = cur.avatarUrl.ifBlank { feedAcc.avatarUrl },
+                            )
+                        }
                         _feedState.update {
                             it.copy(
                                 items = res.data.items,
@@ -612,8 +636,23 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
                             )
                         }
                     }
+                    is LoadResult.Error -> {
+                        hitChallenge = res.isChallenge
+                    }
                 }
-                else -> Unit
+            }
+
+            // Re-sync boards only when missing/errored and not immediately blocked by a challenge
+            if (!hitChallenge && (boardsState.value.boards.isEmpty() || _boardsSyncState.value.errorMessage != null)) {
+                syncBoards(silent = boardsState.value.boards.isNotEmpty())
+            }
+
+            // If user returned directly to an empty/errored BoardFeed screen, refresh it gently
+            val topRoute = _routeStack.value.lastOrNull()
+            if (!hitChallenge && topRoute is AppRoute.BoardFeed &&
+                (_boardFeedState.value.items.isEmpty() || _boardFeedState.value.errorMessage != null)
+            ) {
+                fetchBoardFeedPage(topRoute.fid, page = 1, isRefresh = false)
             }
         }
     }
