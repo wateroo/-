@@ -155,10 +155,14 @@ object DiscuzHtmlParser {
 
         // 1. Discuz! X3.5 mobile card rows (<li class="list"> / <li class="list_top">) using balanced <li> scanning
         if (items.isEmpty()) {
+            val cleanBody = bodyHtml.replace(Regex("""(<div\b[^>]*class=["'][^"']*\bthreadlist_imgs\b[^"']*["'][^>]*>)(.*?)(</div>)""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))) { m ->
+                val inner = m.groupValues[2].replace("<li", "<div").replace("</li>", "</div>")
+                m.groupValues[1] + inner + m.groupValues[3]
+            }
             val x35LiOpen = Regex("""<li\b[^>]*class=["'][^"']*\blist(?:_top)?\b[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
-            for (openMatch in x35LiOpen.findAll(bodyHtml)) {
+            for (openMatch in x35LiOpen.findAll(cleanBody)) {
                 val isListTop = openMatch.value.contains("list_top", ignoreCase = true)
-                val row = extractBalancedTagContent(bodyHtml, openMatch.range.last + 1, "li")
+                val row = extractBalancedTagContent(cleanBody, openMatch.range.last + 1, "li")
                 if (row.contains("micon gonggao") && !row.contains("viewthread") && !row.contains("thread-")) continue
 
                 val linkMatch = ANCHOR_REGEX.findAll(row).firstOrNull { a ->
@@ -192,9 +196,23 @@ object DiscuzHtmlParser {
                 val replies = chatRepliesRegex.find(footHtml.ifBlank { row })?.groupValues?.getOrNull(1)
                     ?: NUM_SPAN_REGEX.find(row)?.groupValues?.getOrNull(1)?.let { cleanText(it).filter(Char::isDigit) }.orEmpty()
 
+                val mesRegex = Regex("""<(?:div|p)\b[^>]*class=["'][^"']*\b(?:threadlist_mes|threadlist_con|mes|sub_tit)\b[^"']*["'][^>]*>(.*?)</(?:div|p)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val summaryText = mesRegex.find(row)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+
+                val threadImgs = mutableListOf<String>()
+                for (m in IMG_TAG_REGEX.findAll(row)) {
+                    val tag = m.value
+                    if (tag.contains("avatar", ignoreCase = true) || tag.contains("smiley", ignoreCase = true)) continue
+                    val src = extractBestImageSrc(tag)
+                    val valid = cleanImageUrl(src, baseUrl)
+                    if (valid != null && valid !in threadImgs) {
+                        threadImgs.add(valid)
+                    }
+                }
+                val hasImage = row.contains("threadlist_imgs", true) || row.contains("icon_tu", true) || row.contains("image_s", true) || threadImgs.isNotEmpty()
+
                 val isPinned = isListTop || row.contains("micon top", true) || row.contains("icon_top", true) || row.contains("置顶")
                 val isDigest = row.contains("digest", true) || row.contains("精华")
-                val hasImage = row.contains("threadlist_imgs", true) || row.contains("icon_tu", true) || row.contains("image_s", true)
 
                 push(
                     ThreadSummary(
@@ -205,6 +223,8 @@ object DiscuzHtmlParser {
                         author = author,
                         timeText = timeText,
                         replies = replies,
+                        summary = summaryText,
+                        imageUrls = threadImgs,
                         isPinned = isPinned,
                         isDigest = isDigest,
                         hasImage = hasImage,
@@ -650,14 +670,7 @@ object DiscuzHtmlParser {
         val seenImg = HashSet<String>()
 
         fun registerImage(src: String): String? {
-            val trimmed = decodeHtml(src).trim()
-            if (trimmed.isEmpty()) return null
-            val low = trimmed.lowercase()
-            if (low.contains("smiley") || low.contains("static/image/common") ||
-                low.contains("avatar") || low.contains("none.gif") || low.contains("blank.gif") ||
-                low.startsWith("data:image/gif") || low.startsWith("data:image/svg")
-            ) return null
-            val abs = resolveUrl(trimmed, baseUrl)
+            val abs = cleanImageUrl(src, baseUrl) ?: return null
             if (seenImg.add(abs)) allImages.add(abs)
             return abs
         }
@@ -673,8 +686,8 @@ object DiscuzHtmlParser {
         val imgOneRegex = Regex("""<ul\b[^>]*class=["'][^"']*\bimg_one\b[^"']*["'][^>]*>(.*?)</ul>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val attListRegex = Regex("""<ul\b[^>]*class=["'][^"']*\bpost_attlist\b[^"']*["'][^>]*>(.*?)</ul>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
-        val postChunks = bodyHtml.split(Regex("""(?=<div[^>]+class=["'][^"']*\bplc\b|<div[^>]+id=["']post_\d+["'])""", RegexOption.IGNORE_CASE))
-            .drop(1)
+        val rawChunks = bodyHtml.split(Regex("""(?=<div[^>]+class=["'][^"']*\bplc\b|<div[^>]+id=["']post_\d+["'])""", RegexOption.IGNORE_CASE))
+        val postChunks = if (rawChunks.size > 1) rawChunks.drop(1) else listOf(bodyHtml)
 
         val floors = mutableListOf<PostFloor>()
         var opAuthorId = ""
@@ -1111,6 +1124,17 @@ object DiscuzHtmlParser {
             }
         }
         return ""
+    }
+
+    fun cleanImageUrl(src: String, baseUrl: String): String? {
+        val trimmed = decodeHtml(src).trim()
+        if (trimmed.isEmpty()) return null
+        val low = trimmed.lowercase()
+        if (low.contains("smiley") || low.contains("static/image/common") ||
+            low.contains("avatar") || low.contains("none.gif") || low.contains("blank.gif") ||
+            low.startsWith("data:image/gif") || low.startsWith("data:image/svg")
+        ) return null
+        return resolveUrl(trimmed, baseUrl)
     }
 
     private fun resolveUrl(raw: String, baseUrl: String): String =

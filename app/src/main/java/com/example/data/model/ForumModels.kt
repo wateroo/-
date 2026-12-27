@@ -71,6 +71,8 @@ data class ThreadSummary(
     val timeText: String = "",
     val replies: String = "",
     val views: String = "",
+    val summary: String = "",
+    val imageUrls: List<String> = emptyList(),
     val isPinned: Boolean = false,
     val isDigest: Boolean = false,
     val hasImage: Boolean = false,

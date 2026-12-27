@@ -303,25 +303,24 @@ object DiscuzHttpClient {
             }
     }
 
-    private fun getMergedCookieHeader(url: String): String {
+    fun getMergedCookieHeader(url: String): String {
         val ordered = LinkedHashMap<String, String>()
         // Start from persisted cookie snapshot so cold start sends saved login & WAF clearance cookies
         ordered.putAll(persistedCookieMap)
-        if (webViewSessionActive) {
-            val cm = runCatching { CookieManager.getInstance() }.getOrNull()
-            if (cm != null) {
-                // Load broader origins first, then more specific URL so specific cookies win
-                listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
-                    val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
-                    parseCookieStringInto(raw, ordered)
-                }
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+        if (cm != null) {
+            runCatching { cm.setAcceptCookie(true) }
+            // Load broader origins first, then more specific URL so specific cookies win
+            listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
+                val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
+                parseCookieStringInto(raw, ordered)
             }
         }
         return ordered.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun syncCookiesToWebView(url: String, setCookies: List<String>) {
-        if (!webViewSessionActive || setCookies.isEmpty()) return
+        if (setCookies.isEmpty()) return
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
