@@ -111,8 +111,13 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
 
     fun selectTab(tabId: String) {
         _selectedTab.value = tabId
-        if (tabId == "boards" && boardsState.value.boards.isEmpty() && !boardsState.value.isSyncing) {
-            syncBoards(silent = false)
+        if (tabId == "boards" && !boardsState.value.isSyncing) {
+            val current = boardsState.value.boards
+            if (current.isEmpty()) {
+                syncBoards(silent = false)
+            } else if (current.size > 1 && current.all { it.sortOrder == 0 }) {
+                syncBoards(silent = true)
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -52,8 +53,8 @@ interface ForumDao {
     @Query("DELETE FROM history")
     suspend fun clearHistory()
 
-    // Dynamic forum boards
-    @Query("SELECT * FROM forum_boards ORDER BY isPinned DESC, groupName ASC, name ASC")
+    // Dynamic forum boards (strictly preserve synced webpage order instead of alphabetical sorting)
+    @Query("SELECT * FROM forum_boards ORDER BY isPinned DESC, sortOrder ASC, rowid ASC")
     fun observeBoards(): Flow<List<ForumBoardEntity>>
 
     @Query("SELECT fid FROM forum_boards WHERE isPinned = 1")
@@ -61,6 +62,15 @@ interface ForumDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBoards(boards: List<ForumBoardEntity>)
+
+    @Query("DELETE FROM forum_boards")
+    suspend fun clearBoards()
+
+    @Transaction
+    suspend fun replaceBoards(boards: List<ForumBoardEntity>) {
+        clearBoards()
+        upsertBoards(boards)
+    }
 
     @Query("UPDATE forum_boards SET isPinned = :pinned WHERE fid = :fid")
     suspend fun setBoardPinned(fid: String, pinned: Boolean)

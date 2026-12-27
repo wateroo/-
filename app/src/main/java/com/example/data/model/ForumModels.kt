@@ -101,6 +101,7 @@ data class ForumBoard(
     val groupName: String,
     val summary: String = "",
     val isPinned: Boolean = false,
+    val sortOrder: Int = 0,
     val lastSyncedAt: Long = 0L,
 )
 

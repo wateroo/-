@@ -379,6 +379,8 @@ object DiscuzHtmlParser {
             if (fid == "0" || fid in seen) return
 
             val cleanAll = cleanText(rawLabel)
+            // Ignore thread-card hashtags like "#OPENWRT专版" so they cannot hijack directory order
+            if (cleanAll.startsWith("#")) return
             val statsInText = Regex("""(?:帖数|主题|今日)\s*[:：].*""").find(cleanAll)?.value?.trim().orEmpty()
             val summaryFromNum = NUM_SPAN_REGEX.find(rawLabel)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
             val summaryFromMnum = Regex("""<(?:span|em)\b[^>]*class=["'][^"']*\bmnum\b[^"']*["'][^>]*>(.*?)</(?:span|em)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -407,7 +409,7 @@ object DiscuzHtmlParser {
                 .take(60)
                 .trim()
 
-            if (name.length < 2 || name in ignoredNames || name.all { it.isDigit() }) return
+            if (name.length < 2 || name.startsWith("#") || name in ignoredNames || name.all { it.isDigit() }) return
             seen.add(fid)
             boards.add(
                 ForumBoard(
@@ -416,6 +418,7 @@ object DiscuzHtmlParser {
                     name = name,
                     groupName = group.ifBlank { "综合版块" },
                     summary = if (summary == name) "" else summary.take(48),
+                    sortOrder = boards.size,
                     lastSyncedAt = now,
                 ),
             )
@@ -466,27 +469,23 @@ object DiscuzHtmlParser {
             val forumArr = vars.optJSONArray("forumlist") ?: return emptyList()
             val catArr = vars.optJSONArray("catlist")
 
-            val fidToGroup = HashMap<String, String>()
-            if (catArr != null) {
-                for (i in 0 until catArr.length()) {
-                    val cat = catArr.optJSONObject(i) ?: continue
-                    val catName = cleanText(cat.optString("name")).ifBlank { "综合版块" }
-                    val fids = cat.optJSONArray("forums") ?: continue
-                    for (j in 0 until fids.length()) {
-                        val f = fids.optString(j).trim()
-                        if (f.isNotBlank()) fidToGroup[f] = catName
-                    }
+            val forumByFid = LinkedHashMap<String, org.json.JSONObject>(forumArr.length())
+            for (i in 0 until forumArr.length()) {
+                val obj = forumArr.optJSONObject(i) ?: continue
+                val fid = obj.optString("fid").trim()
+                if (fid.isNotBlank() && fid != "0") {
+                    forumByFid[fid] = obj
                 }
             }
 
             val now = System.currentTimeMillis()
             val seen = HashSet<String>()
             val result = ArrayList<ForumBoard>(forumArr.length())
-            for (i in 0 until forumArr.length()) {
-                val obj = forumArr.optJSONObject(i) ?: continue
+
+            fun appendBoard(obj: org.json.JSONObject, groupName: String) {
                 val fid = obj.optString("fid").trim()
                 val name = cleanText(obj.optString("name"))
-                if (fid.isBlank() || fid == "0" || name.length < 2 || !seen.add(fid)) continue
+                if (fid.isBlank() || fid == "0" || name.length < 2 || !seen.add(fid)) return
                 val today = obj.optString("todayposts").trim().takeIf { it.isNotBlank() && it != "0" }
                 val threads = obj.optString("threads").trim().takeIf { it.isNotBlank() && it != "0" }
                 val summary = listOfNotNull(
@@ -499,11 +498,29 @@ object DiscuzHtmlParser {
                         fid = fid,
                         url = DiscuzUrls.boardUrl(fid, 1),
                         name = name.take(60),
-                        groupName = fidToGroup[fid] ?: "综合版块",
+                        groupName = groupName,
                         summary = summary,
+                        sortOrder = result.size,
                         lastSyncedAt = now,
                     ),
                 )
+            }
+
+            // Follow catlist -> cat.forums order first to match webpage hierarchy
+            if (catArr != null) {
+                for (i in 0 until catArr.length()) {
+                    val cat = catArr.optJSONObject(i) ?: continue
+                    val catName = cleanText(cat.optString("name")).ifBlank { "综合版块" }
+                    val fids = cat.optJSONArray("forums") ?: continue
+                    for (j in 0 until fids.length()) {
+                        val f = fids.optString(j).trim()
+                        val obj = forumByFid[f] ?: continue
+                        appendBoard(obj, catName)
+                    }
+                }
+            }
+            for ((_, obj) in forumByFid) {
+                appendBoard(obj, "综合版块")
             }
             result
         } catch (_: Exception) {

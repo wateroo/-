@@ -38,6 +38,7 @@ class ForumRepository(
                 groupName = it.groupName,
                 summary = it.summary,
                 isPinned = it.isPinned,
+                sortOrder = it.sortOrder,
                 lastSyncedAt = it.lastSyncedAt,
             )
         }
@@ -68,7 +69,7 @@ class ForumRepository(
     suspend fun saveBoards(boards: List<ForumBoard>) {
         if (boards.isEmpty()) return
         val pinnedIds = dao.getPinnedBoardIds().toSet()
-        val entities = boards.map { board ->
+        val entities = boards.mapIndexed { index, board ->
             ForumBoardEntity(
                 fid = board.fid,
                 url = board.url,
@@ -76,10 +77,15 @@ class ForumRepository(
                 groupName = board.groupName,
                 summary = board.summary,
                 isPinned = board.fid in pinnedIds,
+                sortOrder = index,
                 lastSyncedAt = board.lastSyncedAt,
             )
         }
-        dao.upsertBoards(entities)
+        if (entities.size >= 3) {
+            dao.replaceBoards(entities)
+        } else {
+            dao.upsertBoards(entities)
+        }
     }
 
     suspend fun toggleBoardPinned(board: ForumBoard) {

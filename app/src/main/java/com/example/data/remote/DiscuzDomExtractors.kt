@@ -97,7 +97,8 @@ object DiscuzDomExtractors {
       }
       return '综合版块';
     }
-    var candidates = document.querySelectorAll('a[href], [onclick*="forumdisplay"], [onclick*="forum-"], [data-fid]');
+    var dirCandidates = document.querySelectorAll('.forumlist a[href], .sub_forum a[href], .sub-forum a[href]');
+    var candidates = dirCandidates.length >= 3 ? dirCandidates : document.querySelectorAll('a[href], [onclick*="forumdisplay"], [onclick*="forum-"], [data-fid]');
     for (var i = 0; i < candidates.length; i++) {
       var a = candidates[i];
       var href = a.getAttribute('href') || a.getAttribute('onclick') || '';
@@ -111,6 +112,7 @@ object DiscuzDomExtractors {
       var numEl = a.querySelector('.num, .today, .mnum, em');
       var descEl = a.querySelector('p.mtxt, p:not(.mtit), small');
       var rawAll = (a.textContent || '').replace(/\s+/g, ' ').trim();
+      if (rawAll.charAt(0) === '#') continue;
       var statsMatch = rawAll.match(/(?:帖数|主题|今日)\s*[:：].*$/);
       var summary = statsMatch ? statsMatch[0].trim() : (numEl ? (numEl.textContent || '').trim() : (descEl ? (descEl.textContent || '').trim() : ''));
       var titleEl = a.querySelector('.mtit, h2, h3, h4, strong, b, .forum_name, .title');
@@ -124,7 +126,7 @@ object DiscuzDomExtractors {
         name = (clone.textContent || '').replace(/\s+/g, ' ').trim();
       }
       name = name.replace(/\s*(?:帖数|主题|今日)\s*[:：].*$/, '').trim();
-      if (!name || name.length < 2 || ignored[name] || /^\d+$/.test(name)) continue;
+      if (!name || name.length < 2 || name.charAt(0) === '#' || ignored[name] || /^\d+$/.test(name)) continue;
       seen[fid] = 1;
       out.push({
         fid: fid,
@@ -185,6 +187,7 @@ object DiscuzDomExtractors {
                         name = name,
                         groupName = obj.optString("group").trim().ifBlank { "综合版块" },
                         summary = obj.optString("summary").trim(),
+                        sortOrder = list.size,
                         lastSyncedAt = now,
                     ),
                 )

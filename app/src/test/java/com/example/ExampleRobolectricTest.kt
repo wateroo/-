@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.remote.DiscuzHtmlParser
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -389,5 +390,68 @@ class ExampleRobolectricTest {
     assertTrue("Should preserve multi-line quote body", quoteBlock != null && quoteBlock.text == "引用第一行\n引用第二行")
     val replyPara = replyBlocks.filterIsInstance<com.example.data.model.PostBlock.Paragraph>().firstOrNull()
     assertTrue("Should preserve reply line breaks", replyPara != null && replyPara.text == "回复第一行\n回复第二行")
+  }
+
+  @Test
+  fun `board order in Room DAO and parsers strictly matches webpage sequence instead of alphabetical`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val dao = db.forumDao()
+      // Notice names & groups intentionally NOT in alphabetical order (Z group before A group, 小米 before OpenWrt)
+      val entities = listOf(
+        com.example.data.local.ForumBoardEntity(fid = "160", url = "u1", name = "小米路由", groupName = "桌面硬件区", sortOrder = 0),
+        com.example.data.local.ForumBoardEntity(fid = "72", url = "u2", name = "OpenWrt 专版", groupName = "桌面硬件区", sortOrder = 1),
+        com.example.data.local.ForumBoardEntity(fid = "99", url = "u3", name = "A固件讨论", groupName = "软件开发区", sortOrder = 2),
+      )
+      dao.replaceBoards(entities)
+      val observed = dao.observeBoards().first()
+      assertEquals(listOf("160", "72", "99"), observed.map { it.fid })
+    } finally {
+      db.close()
+    }
+
+    val htmlWithHashtagFirst = """
+      <html><body>
+        <div class="threadlist_foot"><li class="mr"><a href="forum.php?mod=forumdisplay&amp;fid=72">#OPENWRT专版</a></li></div>
+        <div class="subforumshow cl"><h2><a href="javascript:;">硬件相关板块</a></h2></div>
+        <div class="sub-forum cl">
+          <ul>
+            <li><a href="forum.php?mod=forumdisplay&amp;fid=160" class="murl"><p class="mtit">小米路由器</p></a></li>
+            <li><a href="forum.php?mod=forumdisplay&amp;fid=72" class="murl"><p class="mtit">OPENWRT专版</p></a></li>
+          </ul>
+        </div>
+        <div class="subforumshow cl"><h2><a href="javascript:;">软件相关板块</a></h2></div>
+        <div class="sub-forum cl">
+          <ul>
+            <li><a href="forum.php?mod=forumdisplay&amp;fid=74" class="murl"><p class="mtit">Padavan</p></a></li>
+          </ul>
+        </div>
+      </body></html>
+    """.trimIndent()
+    val (parsedBoards, _) = DiscuzHtmlParser.parseBoards(htmlWithHashtagFirst, "https://www.right.com.cn/")
+    assertEquals(listOf("160", "72", "74"), parsedBoards.map { it.fid })
+    assertEquals(listOf("硬件相关板块", "硬件相关板块", "软件相关板块"), parsedBoards.map { it.groupName })
+    assertEquals(listOf(0, 1, 2), parsedBoards.map { it.sortOrder })
+
+    val json = """
+      {
+        "Variables": {
+          "catlist": [
+            { "fid": "2", "name": "第二分类其实在前面", "forums": ["200"] },
+            { "fid": "1", "name": "A分类在后面", "forums": ["100", "101"] }
+          ],
+          "forumlist": [
+            { "fid": "101", "name": "子版101" },
+            { "fid": "100", "name": "子版100" },
+            { "fid": "200", "name": "子版200" }
+          ]
+        }
+      }
+    """.trimIndent()
+    val jsonBoards = DiscuzHtmlParser.parseBoardsJson(json)
+    assertEquals(listOf("200", "100", "101"), jsonBoards.map { it.fid })
   }
 }
