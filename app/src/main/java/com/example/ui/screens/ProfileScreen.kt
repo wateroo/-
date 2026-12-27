@@ -22,7 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Notifications
@@ -123,7 +123,7 @@ fun ProfileScreen(
                             .aspectRatio(2.3f)
                             .clickable {
                                 val target = if (account.isLoggedIn) DiscuzUrls.MY_PROFILE_URL else DiscuzUrls.LOGIN_URL
-                                onOpenWeb(target, if (account.isLoggedIn) "个人中心" else "登录恩山无线")
+                                onOpenWeb(target, if (account.isLoggedIn) "个人中心" else "登录无线助手")
                             },
                     ) {
                         AsyncImage(
@@ -198,8 +198,8 @@ fun ProfileScreen(
                                         text = when {
                                             account.isLoggedIn && account.username.isNotBlank() -> account.username
                                             account.isLoggedIn && account.uid.isNotBlank() -> "UID ${account.uid}"
-                                            account.isLoggedIn -> "已登录恩山账号"
-                                            else -> "未登录恩山账号"
+                                            account.isLoggedIn -> "已登录无线助手"
+                                            else -> "未登录无线助手"
                                         },
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -226,7 +226,7 @@ fun ProfileScreen(
                             }
                             if (!account.isLoggedIn) {
                                 Button(
-                                    onClick = { onOpenWeb(DiscuzUrls.LOGIN_URL, "登录恩山无线") },
+                                    onClick = { onOpenWeb(DiscuzUrls.LOGIN_URL, "登录无线助手") },
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color.White,
@@ -264,7 +264,7 @@ fun ProfileScreen(
                     )
                     IosHairlineDivider(startIndent = 58.dp)
                     IosListRow(
-                        icon = Icons.Outlined.Article,
+                        icon = Icons.AutoMirrored.Rounded.Article,
                         title = "我的主题与回复",
                         onClick = { onOpenWeb(DiscuzUrls.MY_THREADS_URL, "我的主题") },
                     )

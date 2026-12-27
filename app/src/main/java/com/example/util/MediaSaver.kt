@@ -32,7 +32,7 @@ object MediaSaver {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Images.Media.MIME_TYPE, mime)
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/恩山无线")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/无线助手")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -44,7 +44,7 @@ object MediaSaver {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                "已保存到相册「Pictures/恩山无线」"
+                "已保存到相册「Pictures/无线助手」"
             } else {
                 val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
                     ?: File(context.cacheDir, "pictures")

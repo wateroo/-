@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "恩山无线"
+rootProject.name = "无线助手"
 
 include(":app")

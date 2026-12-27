@@ -87,7 +87,7 @@ fun FeedScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "恩山无线",
+                    text = "无线助手",
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.6).sp,
