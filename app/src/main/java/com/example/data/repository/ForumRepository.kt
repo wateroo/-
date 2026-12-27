@@ -150,6 +150,8 @@ class ForumRepository(
     suspend fun setDefaultOpenMode(mode: DefaultOpenMode) = prefs.setDefaultOpenMode(mode)
     suspend fun setEnhanceWebCss(enabled: Boolean) = prefs.setEnhanceWebCss(enabled)
 
+    suspend fun fetchAccountInfo(): com.example.data.model.AccountInfo = engine.fetchAccountInfo()
+
     fun clearSessionCache() = engine.clearSessionCache()
     fun release() = engine.destroy()
 }

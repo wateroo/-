@@ -78,9 +78,7 @@ object DiscuzHttpClient {
     suspend fun fetchHtml(url: String): HttpFetchResult = withContext(Dispatchers.IO) {
         try {
             val cookieHeader = if (webViewSessionActive) {
-                runCatching {
-                    CookieManager.getInstance().getCookie(url)
-                }.getOrNull().orEmpty()
+                getMergedCookieHeader(url)
             } else {
                 ""
             }
@@ -123,6 +121,38 @@ object DiscuzHttpClient {
             val msg = e.message?.takeIf { it.isNotBlank() } ?: "网络连接失败，请检查网络设置后重试。"
             HttpFetchResult.Failure(message = msg)
         }
+    }
+
+    fun hasDiscuzAuthCookie(): Boolean {
+        if (!webViewSessionActive) return false
+        val merged = getMergedCookieHeader(DiscuzUrls.MY_PROFILE_URL)
+        if (merged.isBlank()) return false
+        return Regex("""(?:^|;\s*)[a-zA-Z0-9_]*_auth=([^;\s]+)""")
+            .findAll(merged)
+            .any { m ->
+                val v = m.groupValues[1]
+                v.isNotBlank() && !v.equals("deleted", ignoreCase = true)
+            }
+    }
+
+    private fun getMergedCookieHeader(url: String): String {
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
+        val ordered = LinkedHashMap<String, String>()
+        // Load broader origins first, then more specific URL so specific cookies win
+        listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
+            val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
+            raw.split(';').forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val name = part.substring(0, idx).trim()
+                    val value = part.substring(idx + 1).trim()
+                    if (name.isNotEmpty() && !value.equals("deleted", ignoreCase = true)) {
+                        ordered[name] = value
+                    }
+                }
+            }
+        }
+        return ordered.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun syncCookiesToWebView(url: String, setCookies: List<String>) {

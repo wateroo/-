@@ -138,6 +138,35 @@ class ForumSessionEngine(private val appContext: Context) {
         }
     }
 
+    suspend fun fetchAccountInfo(): AccountInfo {
+        val hasAuthCookie = DiscuzHttpClient.hasDiscuzAuthCookie()
+        var best = AccountInfo()
+
+        listOf(DiscuzUrls.MY_PROFILE_URL, DiscuzUrls.FORUM_HOME).forEach { target ->
+            val res = DiscuzHttpClient.fetchHtml(target)
+            if (res is HttpFetchResult.Success) {
+                val parsed = DiscuzHtmlParser.extractAccount(res.html)
+                if (parsed.isLoggedIn) {
+                    best = AccountInfo(
+                        isLoggedIn = true,
+                        username = parsed.username.ifBlank { best.username },
+                        uid = parsed.uid.ifBlank { best.uid },
+                        noticeCount = maxOf(parsed.noticeCount, best.noticeCount),
+                        avatarUrl = parsed.avatarUrl.ifBlank { best.avatarUrl },
+                    )
+                    if (best.username.isNotBlank() && best.uid.isNotBlank()) {
+                        return best
+                    }
+                }
+            }
+        }
+
+        if (!best.isLoggedIn && hasAuthCookie) {
+            return AccountInfo(isLoggedIn = true)
+        }
+        return best
+    }
+
     fun clearSessionCache() {
         runCatching {
             val cacheDir = appContext.cacheDir

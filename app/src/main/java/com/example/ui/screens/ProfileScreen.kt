@@ -50,6 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
 import com.example.R
 import com.example.data.model.AccountInfo
 import com.example.data.model.DefaultOpenMode
@@ -157,12 +160,33 @@ fun ProfileScreen(
                                     .background(Color.White.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(28.dp),
-                                )
+                                if (account.isLoggedIn && account.avatarUrl.isNotBlank()) {
+                                    SubcomposeAsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(account.avatarUrl)
+                                            .addHeader("Referer", "https://www.right.com.cn/forum/")
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = account.username.ifBlank { "用户头像" },
+                                        contentScale = ContentScale.Crop,
+                                        error = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Person,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -171,10 +195,11 @@ fun ProfileScreen(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        text = if (account.isLoggedIn && account.username.isNotBlank()) {
-                                            account.username
-                                        } else {
-                                            "未登录恩山账号"
+                                        text = when {
+                                            account.isLoggedIn && account.username.isNotBlank() -> account.username
+                                            account.isLoggedIn && account.uid.isNotBlank() -> "UID ${account.uid}"
+                                            account.isLoggedIn -> "已登录恩山账号"
+                                            else -> "未登录恩山账号"
                                         },
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.SemiBold,

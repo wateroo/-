@@ -229,7 +229,16 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
             when (val res = repository.loadFeed(tab, page)) {
                 is LoadResult.Success -> {
                     val payload = res.data
-                    if (payload.account.isLoggedIn || _account.value.username.isBlank()) {
+                    if (payload.account.isLoggedIn) {
+                        val cur = _account.value
+                        _account.value = AccountInfo(
+                            isLoggedIn = true,
+                            username = payload.account.username.ifBlank { cur.username },
+                            uid = payload.account.uid.ifBlank { cur.uid },
+                            noticeCount = maxOf(payload.account.noticeCount, cur.noticeCount),
+                            avatarUrl = payload.account.avatarUrl.ifBlank { cur.avatarUrl },
+                        )
+                    } else if (!_account.value.isLoggedIn) {
                         _account.value = payload.account
                     }
                     _feedState.update { prev ->
@@ -537,12 +546,61 @@ class MainViewModel(private val repository: ForumRepository) : ViewModel() {
         emitToast("已清理网页缓存（保留登录态）")
     }
 
-    fun onWebSessionUpdated() {
-        // Refresh account login state silently from feed
+    fun onWebSessionUpdated(domAccount: AccountInfo? = null) {
+        val wasLoggedIn = _account.value.isLoggedIn
+        if (domAccount != null && domAccount.isLoggedIn) {
+            val prev = _account.value
+            _account.value = AccountInfo(
+                isLoggedIn = true,
+                username = domAccount.username.ifBlank { prev.username },
+                uid = domAccount.uid.ifBlank { prev.uid },
+                noticeCount = maxOf(domAccount.noticeCount, prev.noticeCount),
+                avatarUrl = domAccount.avatarUrl.ifBlank { prev.avatarUrl },
+            )
+        }
+
         viewModelScope.launch {
+            val fetched = repository.fetchAccountInfo()
+            if (fetched.isLoggedIn) {
+                val cur = _account.value
+                val merged = AccountInfo(
+                    isLoggedIn = true,
+                    username = fetched.username.ifBlank { cur.username },
+                    uid = fetched.uid.ifBlank { cur.uid },
+                    noticeCount = maxOf(fetched.noticeCount, cur.noticeCount),
+                    avatarUrl = fetched.avatarUrl.ifBlank { cur.avatarUrl },
+                )
+                _account.value = merged
+                if (!wasLoggedIn) {
+                    val label = merged.username.ifBlank {
+                        if (merged.uid.isNotBlank()) "UID ${merged.uid}" else "恩山账号"
+                    }
+                    emitToast("已登录：$label")
+                }
+            } else if (domAccount?.isLoggedIn != true) {
+                _account.value = AccountInfo()
+            } else if (!wasLoggedIn) {
+                val cur = _account.value
+                val label = cur.username.ifBlank {
+                    if (cur.uid.isNotBlank()) "UID ${cur.uid}" else "恩山账号"
+                }
+                emitToast("已登录：$label")
+            }
+
+            // Refresh feed silently with synced cookies without clobbering account info
             when (val res = repository.loadFeed(_feedState.value.activeTab, 1)) {
                 is LoadResult.Success -> {
-                    _account.value = res.data.account
+                    val feedAcc = res.data.account
+                    if (feedAcc.isLoggedIn) {
+                        val cur = _account.value
+                        _account.value = AccountInfo(
+                            isLoggedIn = true,
+                            username = cur.username.ifBlank { feedAcc.username },
+                            uid = cur.uid.ifBlank { feedAcc.uid },
+                            noticeCount = maxOf(cur.noticeCount, feedAcc.noticeCount),
+                            avatarUrl = cur.avatarUrl.ifBlank { feedAcc.avatarUrl },
+                        )
+                    }
                     if (_feedState.value.items.isEmpty()) {
                         _feedState.update {
                             it.copy(

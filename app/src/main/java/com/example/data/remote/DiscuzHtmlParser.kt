@@ -449,20 +449,89 @@ object DiscuzHtmlParser {
         return blocks
     }
 
-    private fun extractAccount(html: String): AccountInfo {
+    fun extractAccount(html: String): AccountInfo {
+        val discuzUid = Regex("""\bdiscuz_uid\s*=\s*['"]?(\d+)['"]?""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?.takeIf { it != "0" && it.isNotBlank() }.orEmpty()
         val logoutPresent = html.contains("action=logout", ignoreCase = true)
-        if (!logoutPresent) return AccountInfo()
-        val uidMatch = Regex("""mod=space[^"']*uid=(\d+)""", RegexOption.IGNORE_CASE).find(html)
-        val uid = uidMatch?.groupValues?.getOrNull(1).orEmpty()
-        val noticeCount = Regex("""do=notice[^>]*>[^<]*(\d+)""", RegexOption.IGNORE_CASE)
+        val hasMyCenterHeader = html.contains("user_avatar", ignoreCase = true) &&
+            html.contains("mycenter", ignoreCase = true)
+
+        if (!logoutPresent && discuzUid.isBlank() && !hasMyCenterHeader) {
+            return AccountInfo()
+        }
+
+        val uid = discuzUid
+            .ifBlank {
+                Regex("""avatar\.php\?[^"']*uid=(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it != "0" }.orEmpty()
+            }
+            .ifBlank {
+                Regex("""mod=space[^"']*uid=(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it != "0" }.orEmpty()
+            }
+            .ifBlank {
+                Regex("""space-uid-(\d+)\.html""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it != "0" }.orEmpty()
+            }
+
+        val invalidNames = setOf(
+            "登录", "注册", "退出", "空间", "我的", "个人中心", "资料", "头像", "游客", "返回", "首页",
+        )
+        fun acceptName(raw: String?): String {
+            val cleaned = raw?.let(::cleanText).orEmpty()
+            return if (cleaned.length in 1..32 && cleaned !in invalidNames) cleaned else ""
+        }
+
+        val name = acceptName(
+            Regex("""<h2[^>]*class=["'][^"']*\bname\b[^"']*["'][^>]*>(.*?)</h2>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(html)?.groupValues?.getOrNull(1),
+        ).ifBlank {
+            acceptName(
+                Regex("""class=["'][^"']*\b(?:vwmy|user_name|userinfo_name|myname|user_title)\b[^"']*["'][^>]*>\s*(?:<a[^>]*>)?([^<]+)""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1),
+            )
+        }.ifBlank {
+            acceptName(
+                Regex("""\bdiscuz_username\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1),
+            )
+        }.ifBlank {
+            if (uid.isNotBlank()) {
+                ANCHOR_REGEX.findAll(html).firstOrNull { a ->
+                    val href = a.groupValues[1]
+                    (href.contains("uid=$uid") || href.contains("space-uid-$uid")) &&
+                        acceptName(a.groupValues[2]).isNotBlank()
+                }?.let { acceptName(it.groupValues[2]) }.orEmpty()
+            } else {
+                ""
+            }
+        }
+
+        val noticeCount = Regex("""do=(?:notice|pm)[^>]*>[^<]{0,20}?(\d+)""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-        val nameMatch = Regex("""class=["'][^"']*(?:vwmy|name)[^"']*["'][^>]*>\s*(?:<a[^>]*>)?([^<]+)""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1)?.let(::cleanText).orEmpty()
+
+        val avatarRaw = Regex("""<img[^>]+src=["']([^"']*avatar\.php\?[^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtml).orEmpty()
+        val avatarUrl = when {
+            avatarRaw.isNotBlank() -> DiscuzUrls.resolveAbsolute(avatarRaw)
+            uid.isNotBlank() -> "${DiscuzUrls.FORUM_BASE}uc_server/avatar.php?uid=$uid&size=middle"
+            else -> ""
+        }
+
+        if (uid.isBlank() && name.isBlank() && !logoutPresent) {
+            return AccountInfo()
+        }
+
         return AccountInfo(
             isLoggedIn = true,
-            username = nameMatch,
+            username = name,
             uid = uid,
             noticeCount = noticeCount,
+            avatarUrl = avatarUrl,
         )
     }
 

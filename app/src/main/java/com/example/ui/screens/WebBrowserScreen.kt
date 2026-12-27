@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.model.AccountInfo
 import com.example.data.remote.DiscuzHttpClient
 import com.example.data.remote.DiscuzScripts
 import com.example.data.remote.DiscuzUrls
@@ -69,6 +72,7 @@ import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.theme.EnshanGlass
 import androidx.compose.material.icons.rounded.WifiOff
+import org.json.JSONObject
 
 /**
  * Enhanced persistent-cookie WebView fallback screen for login, CAPTCHA verification,
@@ -85,10 +89,11 @@ fun WebBrowserScreen(
     onBack: () -> Unit,
     onCopyLink: (String) -> Unit,
     onShareLink: (String, String) -> Unit,
-    onSessionUpdated: () -> Unit,
+    onSessionUpdated: (AccountInfo?) -> Unit,
 ) {
     val context = LocalContext.current
     val glass = EnshanGlass.palette
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var pageTitle by remember { mutableStateOf(titleHint.ifBlank { "恩山原网页" }) }
@@ -99,6 +104,40 @@ fun WebBrowserScreen(
     var webErrorMessage by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var hasReturned by remember { mutableStateOf(false) }
+    var pendingReturnRunnable by remember { mutableStateOf<Runnable?>(null) }
+
+    val finishAndReturn: (AccountInfo?) -> Unit = { accountHint ->
+        if (!hasReturned) {
+            hasReturned = true
+            pendingReturnRunnable?.let(mainHandler::removeCallbacks)
+            pendingReturnRunnable = null
+            runCatching { CookieManager.getInstance().flush() }
+            onSessionUpdated(accountHint)
+            onBack()
+        }
+    }
+
+    val extractDomAccountAndReturn: (WebView?) -> Unit = { wv ->
+        if (!hasReturned) {
+            runCatching { CookieManager.getInstance().flush() }
+            if (wv == null) {
+                finishAndReturn(null)
+            } else {
+                wv.evaluateJavascript(EXTRACT_ACCOUNT_JS) { raw ->
+                    finishAndReturn(parseDomAccount(raw))
+                }
+            }
+        }
+    }
+
+    val scheduleAutoReturn: (WebView?, Long) -> Unit = { wv, delayMs ->
+        if (!hasReturned && pendingReturnRunnable == null) {
+            val r = Runnable { extractDomAccountAndReturn(wv) }
+            pendingReturnRunnable = r
+            mainHandler.postDelayed(r, delayMs)
+        }
+    }
 
     // Zero-permission Android Photo Picker supporting multi-image selection for posting/replying
     val multiPhotoPicker = rememberLauncherForActivityResult(
@@ -126,8 +165,7 @@ fun WebBrowserScreen(
         if (wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
-            onSessionUpdated()
-            onBack()
+            extractDomAccountAndReturn(wv)
         }
     }
 
@@ -143,9 +181,11 @@ fun WebBrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingReturnRunnable?.let(mainHandler::removeCallbacks)
+            pendingReturnRunnable = null
             filePathCallback?.onReceiveValue(null)
             filePathCallback = null
-            CookieManager.getInstance().flush()
+            runCatching { CookieManager.getInstance().flush() }
             webViewRef?.destroy()
             webViewRef = null
         }
@@ -167,10 +207,7 @@ fun WebBrowserScreen(
             GlassIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "返回",
-                onClick = {
-                    onSessionUpdated()
-                    onBack()
-                },
+                onClick = { extractDomAccountAndReturn(webViewRef) },
                 modifier = Modifier.testTag("web_close_button"),
             )
             Spacer(Modifier.width(8.dp))
@@ -204,11 +241,7 @@ fun WebBrowserScreen(
             if (initialUrl.contains("logging", ignoreCase = true) || initialUrl.contains("mod=logging", ignoreCase = true)) {
                 Spacer(Modifier.width(4.dp))
                 TextButton(
-                    onClick = {
-                        CookieManager.getInstance().flush()
-                        onSessionUpdated()
-                        onBack()
-                    },
+                    onClick = { extractDomAccountAndReturn(webViewRef) },
                     modifier = Modifier.height(48.dp),
                 ) {
                     Text(
@@ -343,21 +376,19 @@ fun WebBrowserScreen(
                                 )
 
                                 // Automatic login completion detection & return to app
-                                if (initialUrl.contains("logging", ignoreCase = true) &&
-                                    !u.contains("logging", ignoreCase = true) &&
-                                    (u.contains("forum.php") || u.contains("home.php") || u.contains("mod=space"))) {
-                                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                        onSessionUpdated()
-                                        onBack()
-                                    }, 700L)
-                                } else {
-                                    view?.evaluateJavascript("(document.body && document.body.innerText) || ''") { res ->
-                                        val text = res.orEmpty()
-                                        if (text.contains("欢迎您") || text.contains("登录成功") || text.contains("成功登录")) {
-                                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                                onSessionUpdated()
-                                                onBack()
-                                            }, 800L)
+                                val isLoginFlow = initialUrl.contains("logging", ignoreCase = true)
+                                if (isLoginFlow && !hasReturned) {
+                                    val leftLoginPage = !u.contains("logging", ignoreCase = true) &&
+                                        (u.contains("forum.php") || u.contains("home.php") || u.contains("mod=space"))
+                                    val hasAuthCookie = DiscuzHttpClient.hasDiscuzAuthCookie()
+                                    if (leftLoginPage || hasAuthCookie) {
+                                        scheduleAutoReturn(view, 700L)
+                                    } else {
+                                        view?.evaluateJavascript(EXTRACT_ACCOUNT_JS) { raw ->
+                                            val parsed = parseDomAccount(raw)
+                                            if (parsed?.isLoggedIn == true) {
+                                                scheduleAutoReturn(view, 600L)
+                                            }
                                         }
                                     }
                                 }
@@ -468,5 +499,75 @@ fun WebBrowserScreen(
                 }
             }
         }
+    }
+}
+
+private val EXTRACT_ACCOUNT_JS = """
+(function() {
+  try {
+    var html = document.documentElement ? document.documentElement.innerHTML : '';
+    var text = document.body ? document.body.innerText : '';
+    var uid = '';
+    if (typeof window.discuz_uid !== 'undefined' && String(window.discuz_uid) !== '0') {
+      uid = String(window.discuz_uid);
+    }
+    if (!uid) {
+      var m = html.match(/avatar\.php\?[^"']*uid=(\d+)/i) || html.match(/mod=space[^"']*uid=(\d+)/i) || html.match(/space-uid-(\d+)\.html/i);
+      if (m && m[1] !== '0') uid = m[1];
+    }
+    var invalid = {'登录':1,'注册':1,'退出':1,'空间':1,'我的':1,'个人中心':1,'资料':1,'头像':1,'游客':1,'返回':1,'首页':1};
+    function pick(s) {
+      if (!s) return '';
+      var t = s.replace(/\s+/g, ' ').trim();
+      return (t.length > 0 && t.length <= 32 && !invalid[t]) ? t : '';
+    }
+    var nameEl = document.querySelector('h2.name, .vwmy a, .vwmy, .user_name, .userinfo_name, .myname, .user_title');
+    var username = pick(nameEl ? nameEl.textContent : '');
+    if (!username && typeof window.discuz_username === 'string') {
+      username = pick(window.discuz_username);
+    }
+    if (!username && text) {
+      var wm = text.match(/欢迎您(?:回来)?[，,\s]+([^\s，,！!。]{1,24})/);
+      if (wm) username = pick(wm[1]);
+    }
+    var hasLogout = /action=logout/i.test(html);
+    var loginBanner = /欢迎您|登录成功|成功登录/.test(text);
+    var noticeMatch = html.match(/do=(?:notice|pm)[^>]*>[^<]{0,20}?(\d+)/i);
+    var noticeCount = noticeMatch ? parseInt(noticeMatch[1], 10) || 0 : 0;
+    var avatarEl = document.querySelector('img[src*="avatar.php"]');
+    var avatarUrl = avatarEl ? (avatarEl.currentSrc || avatarEl.src || '') : '';
+    if (!avatarUrl && uid) {
+      avatarUrl = 'https://www.right.com.cn/forum/uc_server/avatar.php?uid=' + uid + '&size=middle';
+    }
+    var loggedIn = Boolean(hasLogout || uid || loginBanner);
+    return JSON.stringify({
+      isLoggedIn: loggedIn,
+      uid: uid,
+      username: username,
+      noticeCount: noticeCount,
+      avatarUrl: avatarUrl
+    });
+  } catch (e) {
+    return JSON.stringify({ isLoggedIn: false });
+  }
+})();
+""".trimIndent()
+
+private fun parseDomAccount(rawJsResult: String?): AccountInfo? {
+    if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return null
+    return try {
+        val decoded = JSONObject("{\"v\":$rawJsResult}").getString("v")
+        val obj = JSONObject(decoded)
+        val loggedIn = obj.optBoolean("isLoggedIn", false)
+        if (!loggedIn) return null
+        AccountInfo(
+            isLoggedIn = true,
+            uid = obj.optString("uid"),
+            username = obj.optString("username"),
+            noticeCount = obj.optInt("noticeCount", 0),
+            avatarUrl = obj.optString("avatarUrl"),
+        )
+    } catch (_: Exception) {
+        null
     }
 }
