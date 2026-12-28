@@ -38,10 +38,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -91,12 +96,14 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.ThreadDetail
 import com.example.data.model.UserPreferences
 import com.example.data.remote.DiscuzUrls
+import com.example.data.remote.ThreadResourceExtractor
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconButton
 import com.example.ui.components.GlassStatusCard
 import com.example.ui.components.GlassTagChip
 import com.example.ui.components.ImageViewerOverlay
 import com.example.ui.components.ShimmerThreadSkeleton
+import com.example.ui.components.htmlToAnnotatedString
 import com.example.ui.theme.EnshanGlass
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -107,8 +114,13 @@ data class ThreadReaderUiState(
     val initialTitle: String = "",
     val detail: ThreadDetail? = null,
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val loadedMaxPage: Int = 1,
+    val scrollResetKey: Int = 0,
     val isBookmarked: Boolean = false,
     val isOnlyAuthor: Boolean = false,
+    val filterAuthorId: String = "",
+    val filterAuthorName: String = "",
     val currentPage: Int = 1,
     val savedResumePage: Int = 1,
     val savedResumeFloorIndex: Int = 0,
@@ -116,6 +128,20 @@ data class ThreadReaderUiState(
     val showResumeBanner: Boolean = false,
     val errorMessage: String? = null,
     val isChallenge: Boolean = false,
+    val showReplySheet: Boolean = false,
+    val replyQuoteFloor: PostFloor? = null,
+    val isSubmittingReply: Boolean = false,
+    val replyError: String? = null,
+    val replyRequiresLogin: Boolean = false,
+    val replyRequiresWebFallback: Boolean = false,
+    val commentTargetFloor: PostFloor? = null,
+    val isSubmittingComment: Boolean = false,
+    val commentError: String? = null,
+    val rateTargetFloor: PostFloor? = null,
+    val isLoadingRateForm: Boolean = false,
+    val isSubmittingRate: Boolean = false,
+    val rateForm: com.example.data.model.RateFormInfo? = null,
+    val rateError: String? = null,
 )
 
 @Composable
@@ -125,8 +151,25 @@ fun ThreadReaderScreen(
     onBack: () -> Unit,
     onReload: () -> Unit,
     onJumpPage: (Int) -> Unit,
+    onLoadNextPage: () -> Unit = {},
     onToggleOnlyAuthor: () -> Unit,
+    onFilterByAuthor: (String, String) -> Unit = { _, _ -> },
+    onOpenUserSpace: (String, String) -> Unit = { _, _ -> },
     onToggleBookmark: () -> Unit,
+    onRecommendThread: () -> Unit = {},
+    onCloudFavoriteThread: () -> Unit = {},
+    onBookmarkFloor: (PostFloor) -> Unit = {},
+    onOpenComment: (PostFloor) -> Unit = {},
+    onDismissComment: () -> Unit = {},
+    onSubmitComment: (String) -> Unit = {},
+    onOpenRate: (PostFloor) -> Unit = {},
+    onDismissRate: () -> Unit = {},
+    onSubmitRate: (Map<String, String>, String) -> Unit = { _, _ -> },
+    onSubmitPollVote: (List<String>) -> Unit = {},
+    onOpenReply: (PostFloor?) -> Unit = {},
+    onDismissReply: () -> Unit = {},
+    onClearReplyQuote: () -> Unit = {},
+    onSubmitReply: (String) -> Unit = {},
     onOpenWeb: (String, String) -> Unit,
     onCopyText: (String, String) -> Unit,
     onShareLink: (String, String) -> Unit,
@@ -143,8 +186,10 @@ fun ThreadReaderScreen(
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showPageSheet by remember { mutableStateOf(false) }
+    var showResourcesSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var viewerImageIndex by remember { mutableStateOf<Int?>(null) }
+    val extractedResources = remember(state.detail) { ThreadResourceExtractor.extract(state.detail) }
 
     // Auto-hide floating glass bars when scrolling down, show immediately on scroll up
     var barsVisible by remember { mutableStateOf(true) }
@@ -179,10 +224,28 @@ fun ThreadReaderScreen(
         onSaveProgress(detail.currentPage, currentFloorIndex, floor.floorLabel)
     }
 
-    // Reset scroll to top when switching page
-    LaunchedEffect(state.currentPage, state.isOnlyAuthor) {
-        listState.scrollToItem(0)
-        barsVisible = true
+    // Reset scroll to top only on explicit page jump / reload / filter change (not on auto-append)
+    LaunchedEffect(state.scrollResetKey) {
+        if (state.scrollResetKey > 0) {
+            listState.scrollToItem(0)
+            barsVisible = true
+        }
+    }
+
+    // Automatic infinite scroll pagination when approaching bottom of thread
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore, state.detail, state.isLoading, state.isLoadingMore, state.loadedMaxPage) {
+        val totalPages = state.detail?.totalPages ?: 1
+        if (shouldLoadMore && !state.isLoading && !state.isLoadingMore && state.loadedMaxPage < totalPages) {
+            onLoadNextPage()
+        }
     }
 
     BackHandler {
@@ -267,11 +330,18 @@ fun ThreadReaderScreen(
                                         if (!detail?.boardName.isNullOrBlank()) {
                                             GlassTagChip(label = detail?.boardName.orEmpty())
                                         }
-                                        if (state.isOnlyAuthor) {
+                                        if (state.filterAuthorId.isNotBlank()) {
                                             GlassTagChip(
-                                                label = "只看楼主",
+                                                label = if (state.isOnlyAuthor) "只看楼主" else "只看：${state.filterAuthorName}",
                                                 containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
                                                 contentColor = MaterialTheme.colorScheme.secondary,
+                                            )
+                                        }
+                                        if (!detail?.rewardText.isNullOrBlank()) {
+                                            GlassTagChip(
+                                                label = detail?.rewardText.orEmpty(),
+                                                containerColor = glass.pinColor.copy(alpha = 0.18f),
+                                                contentColor = glass.pinColor,
                                             )
                                         }
                                         Spacer(Modifier.weight(1f))
@@ -289,6 +359,58 @@ fun ThreadReaderScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = glass.inkPrimary,
                                         )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Surface(
+                                            onClick = onRecommendThread,
+                                            shape = CircleShape,
+                                            color = glass.inkPrimary.copy(alpha = 0.06f),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ThumbUp,
+                                                    contentDescription = "点赞支持",
+                                                    tint = glass.inkSecondary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = if ((detail?.recommendCount ?: 0) > 0) "赞 ${detail?.recommendCount}" else "点赞",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = glass.inkSecondary,
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = onCloudFavoriteThread,
+                                            shape = CircleShape,
+                                            color = glass.inkPrimary.copy(alpha = 0.06f),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.CloudDone,
+                                                    contentDescription = "云端收藏",
+                                                    tint = glass.inkSecondary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = "云收藏",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = glass.inkSecondary,
+                                                )
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.height(12.dp))
                                     Row(
@@ -385,6 +507,92 @@ fun ThreadReaderScreen(
                             }
                         }
 
+                        // Native Poll Card (when thread includes a Discuz! poll)
+                        if (detail != null && detail.isPoll && detail.pollOptions.isNotEmpty()) {
+                            item(key = "thread_poll") {
+                                var selectedIds by remember(detail.tid, detail.pollOptions) { mutableStateOf(emptySet<String>()) }
+                                GlassCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = if (detail.pollIsMultiple) "多选投票" else "单选投票",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = glass.inkPrimary,
+                                            )
+                                            TextButton(
+                                                onClick = { onOpenWeb(DiscuzUrls.threadUrl(state.tid, 1, null), threadTitle) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(30.dp),
+                                            ) {
+                                                Text("原网页投票", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        detail.pollOptions.forEach { opt ->
+                                            val isSelected = opt.id in selectedIds
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                        else glass.quoteBackground,
+                                                    )
+                                                    .clickable {
+                                                        if (!detail.pollCanVote) return@clickable
+                                                        selectedIds = if (detail.pollIsMultiple) {
+                                                            if (isSelected) selectedIds - opt.id else selectedIds + opt.id
+                                                        } else {
+                                                            setOf(opt.id)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = (if (isSelected) "● " else "○ ") + opt.label,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = glass.inkPrimary,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    if (opt.votes.isNotBlank() || opt.percent > 0f) {
+                                                        Text(
+                                                            text = "${(opt.percent * 100).toInt()}% ${if (opt.votes.isNotBlank()) "(${opt.votes})" else ""}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                            color = glass.inkTertiary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (detail.pollCanVote) {
+                                            Button(
+                                                onClick = { onSubmitPollVote(selectedIds.toList()) },
+                                                enabled = selectedIds.isNotEmpty(),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth().height(42.dp),
+                                            ) {
+                                                Text("提交投票", style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         val posts = detail?.posts.orEmpty()
                         itemsIndexed(
                             items = posts,
@@ -393,20 +601,68 @@ fun ThreadReaderScreen(
                             PostFloorCard(
                                 floor = floor,
                                 preferences = preferences,
+                                isFilteredByThisAuthor = state.filterAuthorId.isNotBlank() && state.filterAuthorId == floor.authorId,
                                 onImageClick = { imgUrl ->
                                     val idx = detail?.allImageUrls?.indexOf(imgUrl)?.takeIf { it >= 0 } ?: 0
                                     viewerImageIndex = idx
                                 },
                                 onCopyCode = { code -> onCopyText(code, "代码已复制到剪贴板") },
+                                onCopyFloorText = { text -> onCopyText(text, "本楼正文已复制") },
+                                onQuoteReply = { onOpenReply(floor) },
+                                onOpenUserSpace = {
+                                    if (floor.authorId.isNotBlank()) {
+                                        onOpenUserSpace(floor.authorId, floor.author)
+                                    }
+                                },
+                                onCommentFloor = { onOpenComment(floor) },
+                                onBookmarkFloor = { onBookmarkFloor(floor) },
+                                onRateFloor = { onOpenRate(floor) },
+                                onToggleFilterAuthor = {
+                                    if (floor.authorId.isNotBlank()) {
+                                        onFilterByAuthor(floor.authorId, floor.author)
+                                    }
+                                },
                                 onCopyAttachment = { url -> onCopyText(url, "附件链接已复制") },
                                 onShareAttachment = { name, url -> onShareLink(name, url) },
                                 onOpenExternal = onOpenExternal,
-                                onOpenWebReply = {
-                                    val target = detail?.replyUrl?.takeIf { it.isNotBlank() }
-                                        ?: DiscuzUrls.threadUrl(state.tid, state.currentPage, null)
-                                    onOpenWeb(target, "回复：$threadTitle")
-                                },
+                                onOpenWebReply = { onOpenReply(null) },
                             )
+                        }
+
+                        // Auto-pagination footer indicator
+                        if (state.isLoadingMore) {
+                            item(key = "thread_loading_more") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "正在自动加载第 ${state.loadedMaxPage + 1} 页...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = glass.inkTertiary,
+                                    )
+                                }
+                            }
+                        } else if (detail != null && detail.totalPages > 1 && state.loadedMaxPage >= detail.totalPages) {
+                            item(key = "thread_all_loaded") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "已加载全部内容（共 ${detail.totalPages} 页）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = glass.inkTertiary,
+                                    )
+                                }
+                            }
                         }
 
                         // Inline pagination buttons at end of thread
@@ -552,8 +808,10 @@ fun ThreadReaderScreen(
                 strong = true,
                 modifier = Modifier.widthIn(max = 520.dp),
             ) {
+                val curPage = state.detail?.currentPage ?: state.currentPage
+                val totalPages = state.detail?.totalPages ?: 1
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -570,34 +828,57 @@ fun ThreadReaderScreen(
                         onClick = { showSettingsSheet = true },
                         modifier = Modifier.testTag("reader_settings_button"),
                     )
+                    if (extractedResources.isNotEmpty()) {
+                        GlassIconButton(
+                            icon = Icons.Outlined.CloudDownload,
+                            contentDescription = "提取本页资源（${extractedResources.size}）",
+                            onClick = { showResourcesSheet = true },
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.testTag("reader_resources_button"),
+                        )
+                    }
+                    if (totalPages > 1) {
+                        GlassIconButton(
+                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "上一页",
+                            onClick = { if (curPage > 1) onJumpPage(curPage - 1) },
+                            tint = if (curPage > 1) glass.inkPrimary else glass.inkTertiary.copy(alpha = 0.35f),
+                            visualSize = 36.dp,
+                        )
+                    }
                     // Page pill button
                     Surface(
                         onClick = { showPageSheet = true },
                         shape = CircleShape,
                         color = glass.inkPrimary.copy(alpha = 0.06f),
                         modifier = Modifier
-                            .height(48.dp)
+                            .height(44.dp)
                             .testTag("reader_page_pill"),
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp),
                         ) {
                             Text(
-                                text = "${state.detail?.currentPage ?: state.currentPage}/${state.detail?.totalPages ?: 1}",
+                                text = "$curPage/$totalPages",
                                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
                                 color = glass.inkPrimary,
                             )
                         }
                     }
+                    if (totalPages > 1) {
+                        GlassIconButton(
+                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "下一页",
+                            onClick = { if (curPage < totalPages) onJumpPage(curPage + 1) },
+                            tint = if (curPage < totalPages) glass.inkPrimary else glass.inkTertiary.copy(alpha = 0.35f),
+                            visualSize = 36.dp,
+                        )
+                    }
                     GlassIconButton(
                         icon = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = "回复帖子",
-                        onClick = {
-                            val replyTarget = state.detail?.replyUrl?.takeIf { it.isNotBlank() }
-                                ?: DiscuzUrls.threadUrl(state.tid, state.currentPage, null)
-                            onOpenWeb(replyTarget, "回复：$threadTitle")
-                        },
+                        onClick = { onOpenReply(null) },
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag("reader_reply_button"),
                     )
@@ -644,6 +925,67 @@ fun ThreadReaderScreen(
             )
         }
 
+        if (showResourcesSheet) {
+            ResourceExtractorSheet(
+                resources = extractedResources,
+                onCopyText = onCopyText,
+                onShareLink = onShareLink,
+                onOpenExternal = onOpenExternal,
+                onDismiss = { showResourcesSheet = false },
+            )
+        }
+
+        if (state.rateTargetFloor != null) {
+            RateFloorSheet(
+                floor = state.rateTargetFloor,
+                isLoading = state.isLoadingRateForm,
+                isSubmitting = state.isSubmittingRate,
+                form = state.rateForm,
+                errorMessage = state.rateError,
+                onSubmit = onSubmitRate,
+                onOpenWebRate = {
+                    val f = state.rateTargetFloor
+                    onDismissRate()
+                    onOpenWeb(DiscuzUrls.rateUrl(state.tid, f.pid), "评分：${f.floorLabel}")
+                },
+                onDismiss = onDismissRate,
+            )
+        }
+
+        if (state.commentTargetFloor != null) {
+            FloorCommentSheet(
+                floor = state.commentTargetFloor,
+                isSubmitting = state.isSubmittingComment,
+                errorMessage = state.commentError,
+                onSubmit = onSubmitComment,
+                onDismiss = onDismissComment,
+            )
+        }
+
+        if (state.showReplySheet) {
+            ReplyComposerSheet(
+                threadTitle = threadTitle,
+                quoteFloor = state.replyQuoteFloor,
+                isSubmitting = state.isSubmittingReply,
+                errorMessage = state.replyError,
+                requiresLogin = state.replyRequiresLogin,
+                requiresWebFallback = state.replyRequiresWebFallback,
+                onClearQuote = onClearReplyQuote,
+                onSubmit = onSubmitReply,
+                onOpenLogin = {
+                    onDismissReply()
+                    onOpenWeb(DiscuzUrls.LOGIN_URL, "登录无线助手")
+                },
+                onOpenWebReply = {
+                    val replyTarget = state.detail?.replyUrl?.takeIf { it.isNotBlank() }
+                        ?: DiscuzUrls.threadUrl(state.tid, state.currentPage, null)
+                    onDismissReply()
+                    onOpenWeb(replyTarget, "回复：$threadTitle")
+                },
+                onDismiss = onDismissReply,
+            )
+        }
+
         viewerImageIndex?.let { startIndex ->
             ImageViewerOverlay(
                 imageUrls = state.detail?.allImageUrls.orEmpty(),
@@ -659,8 +1001,16 @@ fun ThreadReaderScreen(
 private fun PostFloorCard(
     floor: PostFloor,
     preferences: UserPreferences,
+    isFilteredByThisAuthor: Boolean,
     onImageClick: (String) -> Unit,
     onCopyCode: (String) -> Unit,
+    onCopyFloorText: (String) -> Unit,
+    onQuoteReply: () -> Unit,
+    onOpenUserSpace: () -> Unit,
+    onCommentFloor: () -> Unit,
+    onBookmarkFloor: () -> Unit,
+    onRateFloor: () -> Unit,
+    onToggleFilterAuthor: () -> Unit,
     onCopyAttachment: (String) -> Unit,
     onShareAttachment: (String, String) -> Unit,
     onOpenExternal: (String) -> Unit,
@@ -684,7 +1034,8 @@ private fun PostFloorCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .clickable { onOpenUserSpace() },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (floor.avatarUrl.isNotBlank()) {
@@ -714,7 +1065,11 @@ private fun PostFloorCard(
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenUserSpace() },
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -768,9 +1123,19 @@ private fun PostFloorCard(
                 floor.blocks.forEach { block ->
                     when (block) {
                         is PostBlock.Paragraph -> {
+                            val linkColor = MaterialTheme.colorScheme.primary
+                            val annotated = remember(block.html, block.text, bodySp.value, glass.isDark, linkColor) {
+                                htmlToAnnotatedString(
+                                    rawHtml = block.html,
+                                    fallbackText = block.text,
+                                    baseFontSizeSp = bodySp.value,
+                                    linkColor = linkColor,
+                                    isDark = glass.isDark,
+                                )
+                            }
                             SelectionContainer {
                                 Text(
-                                    text = block.text,
+                                    text = annotated,
                                     fontSize = bodySp,
                                     lineHeight = lineSp,
                                     color = glass.inkPrimary,
@@ -855,7 +1220,11 @@ private fun PostFloorCard(
                                         .background(glass.inkTertiary.copy(alpha = 0.55f)),
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenUserSpace() },
+                ) {
                                     if (block.author.isNotBlank()) {
                                         Text(
                                             text = block.author,
@@ -938,7 +1307,11 @@ private fun PostFloorCard(
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenUserSpace() },
+                ) {
                                     Text(
                                         text = block.name,
                                         style = MaterialTheme.typography.labelLarge,
@@ -1006,11 +1379,99 @@ private fun PostFloorCard(
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     modifier = Modifier.height(48.dp),
                                 ) {
-                                    Text("去回复", style = MaterialTheme.typography.labelSmall)
+                                    Text("回复解锁", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            // Compact per-floor action bar
+            val plainFloorText = remember(floor.blocks) {
+                floor.blocks.mapNotNull { block ->
+                    when (block) {
+                        is PostBlock.Paragraph -> block.text
+                        is PostBlock.Code -> block.content
+                        is PostBlock.Quote -> block.text
+                        else -> null
+                    }
+                }.joinToString("\n\n").trim()
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (floor.authorId.isNotBlank()) {
+                    TextButton(
+                        onClick = onToggleFilterAuthor,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text(
+                            text = if (isFilteredByThisAuthor) "看全部" else "只看TA",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isFilteredByThisAuthor) MaterialTheme.colorScheme.secondary else glass.inkTertiary,
+                        )
+                    }
+                }
+                if (plainFloorText.isNotBlank()) {
+                    TextButton(
+                        onClick = { onCopyFloorText(plainFloorText) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text(
+                            text = "复制",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.inkTertiary,
+                        )
+                    }
+                }
+                if (floor.pid.all { it.isDigit() }) {
+                    TextButton(
+                        onClick = onCommentFloor,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text("点评", style = MaterialTheme.typography.labelSmall, color = glass.inkTertiary)
+                    }
+                    TextButton(
+                        onClick = onRateFloor,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text("评分", style = MaterialTheme.typography.labelSmall, color = glass.inkTertiary)
+                    }
+                }
+                TextButton(
+                    onClick = onBookmarkFloor,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text("收楼", style = MaterialTheme.typography.labelSmall, color = glass.inkTertiary)
+                }
+                TextButton(
+                    onClick = onQuoteReply,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = null,
+                        tint = glass.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "回复",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.inkSecondary,
+                    )
                 }
             }
         }

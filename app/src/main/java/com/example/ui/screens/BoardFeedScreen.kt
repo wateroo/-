@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Refresh
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,11 +84,13 @@ fun BoardFeedScreen(
     onToggleBookmark: () -> Unit,
     onOpenThread: (ThreadSummary) -> Unit,
     onOpenThreadById: (tid: String, title: String) -> Unit = { _, _ -> },
+    onSubmitNewThread: (fid: String, subject: String, message: String, onDone: (Boolean, String, Boolean) -> Unit) -> Unit = { _, _, _, _ -> },
     onOpenWeb: (String) -> Unit,
 ) {
     BackHandler { onBack() }
     val glass = EnshanGlass.palette
     var displayMode by remember(state.fid) { mutableIntStateOf(0) }
+    var showNewThreadSheet by remember { mutableStateOf(false) }
 
     val activeBoardUrl = remember(state.fid, state.filterTabs, state.activeFilterId) {
         state.filterTabs.firstOrNull { it.id == state.activeFilterId }?.filterUrl
@@ -121,6 +125,12 @@ fun BoardFeedScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
+            )
+            GlassIconButton(
+                icon = Icons.Outlined.Edit,
+                contentDescription = "发新帖",
+                onClick = { showNewThreadSheet = true },
+                modifier = Modifier.testTag("board_new_thread_button"),
             )
             GlassIconButton(
                 icon = if (state.isBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
@@ -249,6 +259,19 @@ fun BoardFeedScreen(
                     onOpenWeb = { onOpenWeb(activeBoardUrl) },
                 )
             }
+        }
+        if (showNewThreadSheet) {
+            NewThreadSheet(
+                boardName = state.boardName.ifBlank { "当前板块" },
+                onSubmit = { subject, body, onDone ->
+                    onSubmitNewThread(state.fid, subject, body, onDone)
+                },
+                onOpenWebPost = {
+                    showNewThreadSheet = false
+                    onOpenWeb(DiscuzUrls.newThreadPageUrl(state.fid))
+                },
+                onDismiss = { showNewThreadSheet = false },
+            )
         }
     }
 }

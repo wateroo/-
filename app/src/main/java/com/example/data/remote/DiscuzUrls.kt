@@ -193,4 +193,41 @@ object DiscuzUrls {
             "${FORUM_BASE}home.php?mod=space&do=notice&page=$safePage&mobile=2"
         }
     }
+
+    fun recommendThreadUrl(tid: String, formhash: String, doAdd: Boolean = true): String {
+        val action = if (doAdd) "add" else "subtract"
+        return "${FORUM_BASE}forum.php?mod=misc&action=recommend&do=$action&tid=${Uri.encode(tid)}&hash=${Uri.encode(formhash)}&inajax=1"
+    }
+
+    fun cloudFavoriteThreadUrl(tid: String, formhash: String): String =
+        "${FORUM_BASE}home.php?mod=spacecp&ac=favorite&type=thread&id=${Uri.encode(tid)}&formhash=${Uri.encode(formhash)}&inajax=1"
+
+    fun commentSubmitUrl(tid: String, pid: String): String =
+        "${FORUM_BASE}forum.php?mod=post&action=reply&comment=yes&tid=${Uri.encode(tid)}&pid=${Uri.encode(pid)}&commentsubmit=yes&infloat=yes&inajax=1"
+
+    fun rateUrl(tid: String, pid: String): String =
+        "${FORUM_BASE}forum.php?mod=misc&action=rate&tid=${Uri.encode(tid)}&pid=${Uri.encode(pid)}&mobile=no"
+
+    fun rateSubmitUrl(): String =
+        "${FORUM_BASE}forum.php?mod=misc&action=rate&ratesubmit=yes&infloat=yes&inajax=1"
+
+    fun myFavoritesUrl(page: Int = 1): String =
+        "${FORUM_BASE}home.php?mod=space&do=favorite&view=me&page=${page.coerceAtLeast(1)}&mobile=2"
+
+    fun votePollUrl(fid: String, tid: String): String {
+        val fidParam = if (fid.isNotBlank()) "fid=${Uri.encode(fid)}&" else ""
+        return "${FORUM_BASE}forum.php?mod=misc&action=votepoll&${fidParam}tid=${Uri.encode(tid)}&pollsubmit=yes&quickforward=yes&inajax=1"
+    }
+
+    fun newThreadPageUrl(fid: String): String =
+        "${FORUM_BASE}forum.php?mod=post&action=newthread&fid=${Uri.encode(fid)}&mobile=2"
+
+    fun newThreadSubmitUrl(fid: String): String =
+        "${FORUM_BASE}forum.php?mod=post&action=newthread&fid=${Uri.encode(fid)}&topicsubmit=yes&inajax=1"
+
+    fun userSpaceUrl(uid: String): String =
+        "${FORUM_BASE}home.php?mod=space&uid=${Uri.encode(uid)}&do=profile&mobile=2"
+
+    fun userSpaceDesktopUrl(uid: String): String =
+        "${FORUM_BASE}home.php?mod=space&uid=${Uri.encode(uid)}&do=profile&mobile=no"
 }

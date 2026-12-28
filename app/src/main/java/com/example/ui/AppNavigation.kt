@@ -50,12 +50,17 @@ import com.example.ui.components.AtmosphericBackdrop
 import com.example.ui.components.FloatingGlassBottomBar
 import com.example.ui.components.FloatingGlassNavRail
 import com.example.ui.components.GlassNavDestination
+import com.example.ui.screens.AccountProfileScreen
 import com.example.ui.screens.BoardFeedScreen
 import com.example.ui.screens.BoardsScreen
+import com.example.ui.screens.CloudFavoritesScreen
 import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.MyThreadsScreen
+import com.example.ui.screens.NoticesScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.ThreadReaderScreen
+import com.example.ui.screens.UserSpaceScreen
 import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.theme.EnshanGlass
 import com.example.ui.theme.EnshanTheme
@@ -83,6 +88,10 @@ fun EnshanApp(viewModel: MainViewModel) {
     val boardFeedState by viewModel.boardFeedState.collectAsStateWithLifecycle()
     val threadReaderState by viewModel.threadReaderState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val noticesState by viewModel.noticesState.collectAsStateWithLifecycle()
+    val myThreadsState by viewModel.myThreadsState.collectAsStateWithLifecycle()
+    val cloudFavoritesState by viewModel.cloudFavoritesState.collectAsStateWithLifecycle()
+    val userSpaceState by viewModel.userSpaceState.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
@@ -199,6 +208,7 @@ fun EnshanApp(viewModel: MainViewModel) {
                             onOpenThreadById = { tid, title ->
                                 viewModel.openThreadById(tid, title.ifBlank { "帖子 #$tid" }, route.name)
                             },
+                            onSubmitNewThread = viewModel::submitNewThread,
                             onOpenWeb = { url -> viewModel.openWeb(url, route.name) },
                         )
                     }
@@ -210,8 +220,25 @@ fun EnshanApp(viewModel: MainViewModel) {
                             onBack = viewModel::popRoute,
                             onReload = viewModel::reloadThread,
                             onJumpPage = viewModel::jumpThreadPage,
+                            onLoadNextPage = viewModel::loadNextThreadPage,
                             onToggleOnlyAuthor = viewModel::toggleOnlyAuthor,
+                            onFilterByAuthor = viewModel::filterByAuthor,
+                            onOpenUserSpace = viewModel::openUserSpace,
                             onToggleBookmark = viewModel::toggleCurrentThreadBookmark,
+                            onRecommendThread = viewModel::recommendCurrentThread,
+                            onCloudFavoriteThread = viewModel::cloudFavoriteCurrentThread,
+                            onBookmarkFloor = viewModel::bookmarkFloor,
+                            onOpenComment = viewModel::openCommentSheet,
+                            onDismissComment = viewModel::dismissCommentSheet,
+                            onSubmitComment = viewModel::submitFloorComment,
+                            onOpenRate = viewModel::openRateSheet,
+                            onDismissRate = viewModel::dismissRateSheet,
+                            onSubmitRate = viewModel::submitRate,
+                            onSubmitPollVote = viewModel::submitPollVote,
+                            onOpenReply = viewModel::openReplySheet,
+                            onDismissReply = viewModel::dismissReplySheet,
+                            onClearReplyQuote = viewModel::clearReplyQuote,
+                            onSubmitReply = viewModel::submitReply,
                             onOpenWeb = { url, title -> viewModel.openWeb(url, title) },
                             onCopyText = copyToClipboard,
                             onShareLink = shareLink,
@@ -234,6 +261,65 @@ fun EnshanApp(viewModel: MainViewModel) {
                             onBack = viewModel::popRoute,
                             onOpenThread = viewModel::openThread,
                             onOpenWeb = { url -> viewModel.openWeb(url, "论坛搜索") },
+                        )
+                    }
+
+                    is AppRoute.Notices -> {
+                        NoticesScreen(
+                            state = noticesState,
+                            onSelectTab = viewModel::selectNoticeTab,
+                            onRefresh = viewModel::refreshNotices,
+                            onBack = viewModel::popRoute,
+                            onOpenNotice = viewModel::openNoticeTarget,
+                            onOpenLogin = { viewModel.openWeb(com.example.data.remote.DiscuzUrls.LOGIN_URL, "登录无线助手") },
+                            onOpenWeb = { url -> viewModel.openWeb(url, "消息提醒") },
+                        )
+                    }
+
+                    is AppRoute.MyThreads -> {
+                        MyThreadsScreen(
+                            state = myThreadsState,
+                            onSelectTab = viewModel::selectMyThreadsTab,
+                            onRefresh = viewModel::refreshMyThreads,
+                            onBack = viewModel::popRoute,
+                            onOpenThread = viewModel::openThread,
+                            onOpenWeb = { url -> viewModel.openWeb(url, "我的主题") },
+                        )
+                    }
+
+                    is AppRoute.CloudFavorites -> {
+                        CloudFavoritesScreen(
+                            state = cloudFavoritesState,
+                            onRefresh = viewModel::refreshCloudFavorites,
+                            onBack = viewModel::popRoute,
+                            onOpenFavorite = viewModel::openNoticeTarget,
+                            onOpenLogin = { viewModel.openWeb(com.example.data.remote.DiscuzUrls.LOGIN_URL, "登录无线助手") },
+                            onOpenWeb = { url -> viewModel.openWeb(url, "论坛云端收藏") },
+                        )
+                    }
+
+                    is AppRoute.AccountProfile -> {
+                        AccountProfileScreen(
+                            account = account,
+                            bookmarkCount = bookmarks.size,
+                            historyCount = history.size,
+                            onBack = viewModel::popRoute,
+                            onRefreshAccount = viewModel::refreshAccountInfo,
+                            onOpenNotices = viewModel::openNotices,
+                            onOpenMyThreads = viewModel::openMyThreads,
+                            onOpenCloudFavorites = viewModel::openCloudFavorites,
+                            onLoginOrSwitch = { viewModel.openWeb(com.example.data.remote.DiscuzUrls.LOGIN_URL, "登录无线助手") },
+                            onLogout = viewModel::logoutAccount,
+                        )
+                    }
+
+                    is AppRoute.UserSpace -> {
+                        UserSpaceScreen(
+                            state = userSpaceState,
+                            onBack = viewModel::popRoute,
+                            onRefresh = viewModel::refreshUserSpace,
+                            onCopyLink = { url -> copyToClipboard(url, "用户空间链接已复制") },
+                            onOpenWeb = { url -> viewModel.openWeb(url, route.name) },
                         )
                     }
 
@@ -340,6 +426,10 @@ private fun HomeTabContent(
                 bookmarkCount = bookmarks.size,
                 historyCount = history.size,
                 onOpenWeb = viewModel::openWeb,
+                onOpenNotices = viewModel::openNotices,
+                onOpenMyThreads = viewModel::openMyThreads,
+                onOpenCloudFavorites = viewModel::openCloudFavorites,
+                onOpenAccountProfile = viewModel::openAccountProfile,
                 onSelectTheme = viewModel::setThemeMode,
                 onFontSizeChange = viewModel::setFontSizePercent,
                 onDefaultOpenModeChange = viewModel::setDefaultOpenMode,

@@ -92,10 +92,51 @@ object DiscuzHttpClient {
 
     fun snapshotWebViewCookies(url: String = DiscuzUrls.FORUM_HOME) {
         if (!webViewSessionActive) return
-        val merged = getMergedCookieHeader(url)
-        if (merged.isNotBlank()) {
-            parseCookieStringInto(merged, persistedCookieMap)
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+        val live = LinkedHashMap<String, String>()
+        listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).distinct().forEach { target ->
+            val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
+            parseCookieStringInto(raw, live)
+        }
+        if (live.isNotEmpty()) {
+            // Replace snapshot with authoritative live WebView cookies so stale/deleted cookies are cleared
+            persistedCookieMap.clear()
+            persistedCookieMap.putAll(live)
             persistCurrentCookies()
+            val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: "www.right.com.cn"
+            val bucket = memoryCookies.getOrPut(host) { ConcurrentHashMap() }
+            bucket.clear()
+            live.forEach { (name, value) ->
+                bucket[name] = Cookie.Builder()
+                    .name(name)
+                    .value(value)
+                    .domain(host)
+                    .path("/")
+                    .build()
+            }
+        }
+    }
+
+    fun restoreCookiesToWebView() {
+        if (persistedCookieMap.isEmpty()) return
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            val existing = LinkedHashMap<String, String>()
+            listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE).forEach { target ->
+                parseCookieStringInto(cm.getCookie(target).orEmpty(), existing)
+            }
+            var changed = false
+            persistedCookieMap.forEach { (name, value) ->
+                if (value.isNotBlank() && !value.equals("deleted", ignoreCase = true) && !existing.containsKey(name)) {
+                    cm.setCookie(DiscuzUrls.BASE_ORIGIN, "$name=$value; Path=/; Domain=.right.com.cn")
+                    changed = true
+                }
+            }
+            if (changed) {
+                cm.flush()
+            }
         }
     }
 
@@ -137,7 +178,27 @@ object DiscuzHttpClient {
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            return memoryCookies[url.host]?.values?.toList().orEmpty()
+            val merged = LinkedHashMap<String, String>()
+            // 1. Seed from memoryCookies captured from OkHttp responses
+            memoryCookies[url.host]?.values?.forEach { cookie ->
+                if (cookie.matches(url)) {
+                    merged[cookie.name] = cookie.value
+                }
+            }
+            // 2. Overlay authoritative live WebView cookies (when available) or persisted snapshot
+            val header = getMergedCookieHeader(url.toString())
+            parseCookieStringInto(header, merged)
+            if (merged.isEmpty()) return emptyList()
+            return merged.entries.mapNotNull { (name, value) ->
+                runCatching {
+                    Cookie.Builder()
+                        .name(name)
+                        .value(value)
+                        .domain(url.host)
+                        .path("/")
+                        .build()
+                }.getOrNull()
+            }
         }
     }
 
@@ -157,6 +218,26 @@ object DiscuzHttpClient {
             )
             .build()
     }
+
+    fun getImageHttpClient(): OkHttpClient = client.newBuilder()
+        .addInterceptor { chain ->
+            val req = chain.request()
+            if (DiscuzUrls.isForumHost(req.url.toString())) {
+                val b = req.newBuilder()
+                    .header("User-Agent", currentUserAgent)
+                if (req.header("Referer").isNullOrBlank()) {
+                    b.header("Referer", DiscuzUrls.FORUM_BASE)
+                }
+                val cookieHeader = getMergedCookieHeader(req.url.toString())
+                if (cookieHeader.isNotBlank()) {
+                    b.header("Cookie", cookieHeader)
+                }
+                chain.proceed(b.build())
+            } else {
+                chain.proceed(req)
+            }
+        }
+        .build()
 
     suspend fun fetchHtml(url: String, useDesktopUa: Boolean = false): HttpFetchResult = withContext(Dispatchers.IO) {
         try {
@@ -303,18 +384,34 @@ object DiscuzHttpClient {
             }
     }
 
+    fun clearAuthCookies() {
+        memoryCookies.clear()
+        persistedCookieMap.clear()
+        appPrefs?.edit()?.remove(KEY_COOKIE_HEADER)?.apply()
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+    }
+
     fun getMergedCookieHeader(url: String): String {
         val ordered = LinkedHashMap<String, String>()
-        // Start from persisted cookie snapshot so cold start sends saved login & WAF clearance cookies
-        ordered.putAll(persistedCookieMap)
+        val live = LinkedHashMap<String, String>()
         val cm = runCatching { CookieManager.getInstance() }.getOrNull()
         if (cm != null) {
             runCatching { cm.setAcceptCookie(true) }
             // Load broader origins first, then more specific URL so specific cookies win
-            listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).forEach { target ->
+            listOf(DiscuzUrls.BASE_ORIGIN, DiscuzUrls.FORUM_BASE, url).distinct().forEach { target ->
                 val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
-                parseCookieStringInto(raw, ordered)
+                parseCookieStringInto(raw, live)
             }
+        }
+        if (live.isNotEmpty()) {
+            // Live WebView cookies are authoritative; avoid mixing stale persisted cookies
+            ordered.putAll(live)
+        } else {
+            ordered.putAll(persistedCookieMap)
         }
         return ordered.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }

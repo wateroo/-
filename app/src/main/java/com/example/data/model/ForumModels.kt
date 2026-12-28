@@ -14,10 +14,10 @@ enum class DefaultOpenMode(val label: String) {
 }
 
 enum class FeedTab(val key: String, val label: String) {
-    HOT("hot", "热门"),
-    NEW_THREAD("newthread", "最新"),
-    DIGEST("digest", "精华"),
-    NEW_REPLY("new", "回复"),
+    NEW_THREAD("newthread", "最新主题"),
+    NEW_REPLY("new", "最新回复"),
+    HOT("hot", "论坛热帖"),
+    DIGEST("digest", "精华帖子"),
 }
 
 enum class BookmarkType(val key: String, val label: String) {
@@ -81,7 +81,7 @@ data class ThreadSummary(
 @Immutable
 sealed interface PostBlock {
     @Immutable
-    data class Paragraph(val text: String) : PostBlock
+    data class Paragraph(val text: String, val html: String = "") : PostBlock
     @Immutable
     data class Code(val content: String) : PostBlock
     @Immutable
@@ -108,6 +108,14 @@ data class PostFloor(
 )
 
 @Immutable
+data class PollOption(
+    val id: String,
+    val label: String,
+    val votes: String = "",
+    val percent: Float = 0f,
+)
+
+@Immutable
 data class ThreadDetail(
     val tid: String,
     val title: String,
@@ -127,6 +135,12 @@ data class ThreadDetail(
     val allImageUrls: List<String> = emptyList(),
     val requiresWebFallback: Boolean = false,
     val fallbackReason: String = "",
+    val recommendCount: Int = 0,
+    val rewardText: String = "",
+    val isPoll: Boolean = false,
+    val pollIsMultiple: Boolean = false,
+    val pollOptions: List<PollOption> = emptyList(),
+    val pollCanVote: Boolean = false,
 )
 
 @Immutable
@@ -157,6 +171,32 @@ data class ExtractedResource(
     val sourceTag: String = "",
     val code: String = "",
     val floorLabel: String = "",
+)
+
+@Immutable
+data class RateCreditField(
+    val name: String,     // e.g. score1, score2
+    val label: String,    // e.g. 贡献, 恩山币
+    val rangeHint: String = "",
+    val todayLeft: String = "",
+)
+
+@Immutable
+data class RateFormInfo(
+    val tid: String,
+    val pid: String,
+    val formhash: String,
+    val charsetName: String = "UTF-8",
+    val fields: List<RateCreditField> = emptyList(),
+)
+
+@Immutable
+data class UserProfileInfo(
+    val uid: String,
+    val username: String = "",
+    val avatarUrl: String = "",
+    val groupName: String = "",
+    val stats: List<Pair<String, String>> = emptyList(),
 )
 
 @Immutable

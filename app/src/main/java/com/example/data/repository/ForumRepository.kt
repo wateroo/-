@@ -78,11 +78,55 @@ class ForumRepository(
         quoteFloor = quoteFloor,
     )
 
+    suspend fun recommendThread(tid: String, formhashHint: String, doAdd: Boolean = true): ReplyPostOutcome =
+        engine.recommendThread(tid, formhashHint, doAdd)
+
+    suspend fun favoriteThreadCloud(tid: String, formhashHint: String): ReplyPostOutcome =
+        engine.favoriteThreadCloud(tid, formhashHint)
+
+    suspend fun submitFloorComment(
+        tid: String,
+        pid: String,
+        formhashHint: String,
+        charsetName: String,
+        message: String,
+    ): ReplyPostOutcome = engine.submitFloorComment(tid, pid, formhashHint, charsetName, message)
+
+    suspend fun votePoll(
+        fid: String,
+        tid: String,
+        formhashHint: String,
+        optionIds: List<String>,
+        charsetName: String,
+    ): ReplyPostOutcome = engine.votePoll(fid, tid, formhashHint, optionIds, charsetName)
+
+    suspend fun submitNewThread(fid: String, subject: String, message: String): ReplyPostOutcome =
+        engine.submitNewThread(fid, subject, message)
+
     suspend fun fetchNotices(isPm: Boolean, page: Int): LoadResult<NoticeListPayload> =
         engine.fetchNotices(isPm, page)
 
     suspend fun fetchMyThreads(tab: MyThreadsTab, page: Int): LoadResult<ThreadListPayload> =
         engine.fetchMyThreads(tab, page)
+
+    suspend fun fetchCloudFavorites(page: Int = 1): LoadResult<NoticeListPayload> =
+        engine.fetchCloudFavorites(page)
+
+    suspend fun fetchUserProfile(uid: String, nameHint: String = ""): LoadResult<com.example.data.model.UserProfileInfo> =
+        engine.fetchUserProfile(uid, nameHint)
+
+    suspend fun fetchRateForm(tid: String, pid: String): LoadResult<com.example.data.model.RateFormInfo> =
+        engine.fetchRateForm(tid, pid)
+
+    suspend fun submitRate(
+        tid: String,
+        pid: String,
+        formhash: String,
+        charsetName: String,
+        scores: Map<String, String>,
+        reason: String,
+        sendNotice: Boolean = true,
+    ): ReplyPostOutcome = engine.submitRate(tid, pid, formhash, charsetName, scores, reason, sendNotice)
 
     suspend fun syncBoards(): LoadResult<List<ForumBoard>> {
         val result = engine.fetchBoards()
@@ -188,6 +232,8 @@ class ForumRepository(
     suspend fun setEnhanceWebCss(enabled: Boolean) = prefs.setEnhanceWebCss(enabled)
 
     suspend fun fetchAccountInfo(): com.example.data.model.AccountInfo = engine.fetchAccountInfo()
+
+    fun logoutLocal() = com.example.data.remote.DiscuzHttpClient.clearAuthCookies()
 
     fun clearSessionCache() = engine.clearSessionCache()
     fun release() = engine.destroy()

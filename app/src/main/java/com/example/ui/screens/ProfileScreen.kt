@@ -77,6 +77,10 @@ fun ProfileScreen(
     bookmarkCount: Int,
     historyCount: Int,
     onOpenWeb: (String, String) -> Unit,
+    onOpenNotices: () -> Unit = {},
+    onOpenMyThreads: () -> Unit = {},
+    onOpenCloudFavorites: () -> Unit = {},
+    onOpenAccountProfile: () -> Unit = {},
     onSelectTheme: (ThemeMode) -> Unit,
     onFontSizeChange: (Int) -> Unit,
     onDefaultOpenModeChange: (DefaultOpenMode) -> Unit,
@@ -122,8 +126,11 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .aspectRatio(2.3f)
                             .clickable {
-                                val target = if (account.isLoggedIn) DiscuzUrls.MY_PROFILE_URL else DiscuzUrls.LOGIN_URL
-                                onOpenWeb(target, if (account.isLoggedIn) "个人中心" else "登录无线助手")
+                                if (account.isLoggedIn) {
+                                    onOpenAccountProfile()
+                                } else {
+                                    onOpenWeb(DiscuzUrls.LOGIN_URL, "登录无线助手")
+                                }
                             },
                     ) {
                         AsyncImage(
@@ -260,28 +267,25 @@ fun ProfileScreen(
                         icon = Icons.Outlined.Notifications,
                         title = "消息提醒",
                         trailingText = if (account.noticeCount > 0) "${account.noticeCount}" else null,
-                        onClick = { onOpenWeb(DiscuzUrls.NOTICE_URL, "消息提醒") },
+                        onClick = onOpenNotices,
                     )
                     IosHairlineDivider(startIndent = 58.dp)
                     IosListRow(
                         icon = Icons.AutoMirrored.Rounded.Article,
                         title = "我的主题与回复",
-                        onClick = { onOpenWeb(DiscuzUrls.MY_THREADS_URL, "我的主题") },
+                        onClick = onOpenMyThreads,
                     )
                     IosHairlineDivider(startIndent = 58.dp)
                     IosListRow(
                         icon = Icons.Outlined.BookmarkBorder,
                         title = "论坛云端收藏",
-                        onClick = { onOpenWeb(DiscuzUrls.MY_FAVORITES_URL, "论坛收藏") },
+                        onClick = onOpenCloudFavorites,
                     )
                     IosHairlineDivider(startIndent = 58.dp)
                     IosListRow(
                         icon = Icons.Outlined.Person,
                         title = "个人空间与切换账号",
-                        onClick = {
-                            val target = if (account.isLoggedIn) DiscuzUrls.MY_PROFILE_URL else DiscuzUrls.LOGIN_URL
-                            onOpenWeb(target, "个人中心")
-                        },
+                        onClick = onOpenAccountProfile,
                     )
                 }
             }

@@ -4,6 +4,7 @@ import com.example.data.model.AccountInfo
 import com.example.data.model.BoardFilterTab
 import com.example.data.model.FeedTab
 import com.example.data.model.ForumBoard
+import com.example.data.model.PollOption
 import com.example.data.model.PostBlock
 import com.example.data.model.PostFloor
 import com.example.data.model.ThreadDetail
@@ -681,7 +682,8 @@ object DiscuzHtmlParser {
             RegexOption.IGNORE_CASE,
         )
         val postIdRegex = Regex("""(?:id=["']postmessage_(\d+)["']|id=["'](?:post_|pid)(\d+)["'])""")
-        val avatarSpanRegex = Regex("""<span\b[^>]*class=["'][^"']*\bavatar\b[^"']*["'][^>]*>.*?<img\b[^>]*src=["']([^"']+)["']""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val avatarContainerRegex = Regex("""<(?:span|div)\b[^>]*class=["'][^"']*\bavatar\b[^"']*["'][^>]*>.*?<img\b[^>]*src=["']([^"']+)["']""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val avatarDirectRegex = Regex("""<img\b[^>]*src=["']([^"']*avatar\.php\?[^"']+)["']""", RegexOption.IGNORE_CASE)
         val floorEmRegex = Regex("""<ul\b[^>]*class=["'][^"']*\bauthi\b[^"']*["'][^>]*>.*?<em[^>]*>(.*?)</em>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val imgOneRegex = Regex("""<ul\b[^>]*class=["'][^"']*\bimg_one\b[^"']*["'][^>]*>(.*?)</ul>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val attListRegex = Regex("""<ul\b[^>]*class=["'][^"']*\bpost_attlist\b[^"']*["'][^>]*>(.*?)</ul>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -710,9 +712,11 @@ object DiscuzHtmlParser {
             }.orEmpty()
             if (idx == 0 && uidMatch.isNotBlank()) opAuthorId = uidMatch
 
-            val avatarUrl = avatarSpanRegex.find(chunk)?.groupValues?.getOrNull(1)?.let { raw ->
-                resolveUrl(decodeHtml(raw), baseUrl)
-            }.orEmpty()
+            val avatarUrl = (avatarContainerRegex.find(chunk)?.groupValues?.getOrNull(1)
+                ?: avatarDirectRegex.find(chunk)?.groupValues?.getOrNull(1))
+                ?.let { raw -> resolveUrl(decodeHtml(raw), baseUrl) }
+                ?.takeIf { it.isNotBlank() }
+                ?: if (uidMatch.isNotBlank()) "${DiscuzUrls.FORUM_BASE}uc_server/avatar.php?uid=$uidMatch&size=small" else ""
             val parsedLabel = floorEmRegex.find(chunk)?.groupValues?.getOrNull(1)?.let(::cleanText)
                 ?.takeIf { it.length in 1..10 && !it.contains("管理") }
             val floorLabel = parsedLabel ?: if (idx == 0) "楼主" else "${idx + 1}楼"
@@ -786,6 +790,53 @@ object DiscuzHtmlParser {
                 ?.takeIf { it != "0" }.orEmpty()
         val formhash = extractFormhash(html)
 
+        // Recommend (like) count
+        val recommendCount = Regex(
+            """(?:id=["']recommendv_add["'][^>]*>|action=recommend[^>]*>.*?<span[^>]*>)\s*(\d+)""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        ).find(bodyHtml)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+        // Reward bounty text (e.g. 悬赏 50 恩山币 / 已解决)
+        val rewardText = Regex(
+            """(悬赏\s*\d+\s*[^\s<，。]{1,8}|已解决)""",
+            RegexOption.IGNORE_CASE,
+        ).find(cleanText(bodyHtml.take(12000)))?.groupValues?.getOrNull(1).orEmpty()
+
+        // Poll form & options
+        val pollOptions = mutableListOf<PollOption>()
+        var pollIsMultiple = false
+        var pollCanVote = false
+        val pollOpen = Regex("""<form\b[^>]*id=["']poll["'][^>]*>""", RegexOption.IGNORE_CASE).find(bodyHtml)
+        if (pollOpen != null) {
+            val pollInner = extractBalancedTagContent(bodyHtml, pollOpen.range.last + 1, "form")
+            pollIsMultiple = pollInner.contains("type=\"checkbox\"", true) || pollInner.contains("type='checkbox'", true)
+            pollCanVote = pollInner.contains("pollanswers", true) && pollInner.contains("type=", true)
+            val rowRegex = Regex("""<(?:tr|li|div|p)\b[^>]*>(.*?)</(?:tr|li|div|p)>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val seenOpt = HashSet<String>()
+            for (rm in rowRegex.findAll(pollInner)) {
+                val seg = rm.groupValues[1]
+                val idMatch = Regex("""name=["']pollanswers\[\]["'][^>]*value=["'](\d+)["']|value=["'](\d+)["'][^>]*name=["']pollanswers\[\]["']""", RegexOption.IGNORE_CASE).find(seg)
+                    ?: continue
+                val optId = idMatch.groupValues[1].ifBlank { idMatch.groupValues[2] }
+                if (optId.isBlank() || !seenOpt.add(optId)) continue
+                val label = Regex("""<label\b[^>]*>(.*?)</label>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                    .find(seg)?.groupValues?.getOrNull(1)?.let(::cleanText)
+                    ?: cleanText(seg).take(60)
+                if (label.isBlank()) continue
+                val pctMatch = Regex("""(\d+(?:\.\d+)?)\s*%""").find(cleanText(seg))?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
+                val votesMatch = Regex("""\((\d+)\)""").find(cleanText(seg))?.groupValues?.getOrNull(1).orEmpty()
+                pollOptions.add(
+                    PollOption(
+                        id = optId,
+                        label = label,
+                        votes = votesMatch,
+                        percent = (pctMatch / 100f).coerceIn(0f, 1f),
+                    ),
+                )
+            }
+        }
+        val isPoll = pollOpen != null || pollOptions.isNotEmpty()
+
         val challenge = isChallengePage(html) && floors.isEmpty()
 
         return Pair(
@@ -806,6 +857,12 @@ object DiscuzHtmlParser {
                 allImageUrls = allImages,
                 requiresWebFallback = floors.isEmpty(),
                 fallbackReason = if (floors.isEmpty()) "未检测到标准楼层结构，可一键切换原网页查看" else "",
+                recommendCount = recommendCount,
+                rewardText = rewardText,
+                isPoll = isPoll,
+                pollIsMultiple = pollIsMultiple,
+                pollOptions = pollOptions,
+                pollCanVote = pollCanVote,
             ),
             challenge,
         )
@@ -946,28 +1003,28 @@ object DiscuzHtmlParser {
                         !label.contains("http", ignoreCase = true) &&
                         !absHref.contains("right.com.cn/forum/home.php", ignoreCase = true) &&
                         !absHref.contains("right.com.cn/forum/forum.php?mod=redirect", ignoreCase = true) ->
-                        "$label ($absHref)"
+                        "<a href=\"$absHref\">$label ($absHref)</a>"
                     else -> label
                 }
             }
         }
 
-        // 8. Convert remaining HTML structure into webpage-faithful multiline plain text
-        val plain = cleanMultilineText(remaining)
-
+        // 8. Slice HTML by placeholders so each Paragraph keeps BOTH plain text AND inline rich HTML
         val placeholderRegex = Regex("""\[\[ENSHAN_BLOCK_\d+]]""")
         var cursor = 0
-        for (match in placeholderRegex.findAll(plain)) {
-            val textBefore = collapseBlankLines(plain.substring(cursor, match.range.first))
-            if (textBefore.isNotEmpty()) {
-                blocks.add(PostBlock.Paragraph(textBefore))
+        for (match in placeholderRegex.findAll(remaining)) {
+            val htmlSeg = remaining.substring(cursor, match.range.first).trim()
+            val plainSeg = collapseBlankLines(cleanMultilineText(htmlSeg))
+            if (plainSeg.isNotEmpty()) {
+                blocks.add(PostBlock.Paragraph(text = plainSeg, html = htmlSeg))
             }
             specialMap[match.value]?.let(blocks::add)
             cursor = match.range.last + 1
         }
-        val tail = collapseBlankLines(plain.substring(cursor))
-        if (tail.isNotEmpty()) {
-            blocks.add(PostBlock.Paragraph(tail))
+        val tailHtml = remaining.substring(cursor).trim()
+        val tailPlain = collapseBlankLines(cleanMultilineText(tailHtml))
+        if (tailPlain.isNotEmpty()) {
+            blocks.add(PostBlock.Paragraph(text = tailPlain, html = tailHtml))
         }
         return blocks
     }

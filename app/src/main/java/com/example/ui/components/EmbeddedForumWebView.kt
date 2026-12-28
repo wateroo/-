@@ -141,6 +141,7 @@ fun EmbeddedForumWebView(
                         DiscuzHttpClient.markWebViewSessionActive()
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        DiscuzHttpClient.restoreCookiesToWebView()
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(

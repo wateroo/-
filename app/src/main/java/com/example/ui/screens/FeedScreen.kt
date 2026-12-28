@@ -42,7 +42,7 @@ import com.example.ui.theme.EnshanGlass
 
 @Immutable
 data class FeedUiState(
-    val activeTab: FeedTab = FeedTab.HOT,
+    val activeTab: FeedTab = FeedTab.NEW_THREAD,
     val items: List<ThreadSummary> = emptyList(),
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,

@@ -81,17 +81,25 @@ class ForumSessionEngine(private val appContext: Context) {
 
     suspend fun fetchGuideFeed(tab: FeedTab, page: Int): LoadResult<ThreadListPayload> {
         val candidates = buildList {
-            add(DiscuzUrls.canonicalFeedUrl(tab, page))
-            add(DiscuzUrls.feedUrl(tab, page))
             if (page == 1) {
+                // Strictly align page 1 with the mobile homepage #tabs-box tabs
                 add(DiscuzUrls.BASE_ORIGIN + "/")
                 add(DiscuzUrls.FORUM_HOME)
             }
+            add(DiscuzUrls.canonicalFeedUrl(tab, page))
+            add(DiscuzUrls.feedUrl(tab, page))
         }
         var lastError: LoadResult.Error? = null
         for (targetUrl in candidates) {
             when (val res = fetchThreadList(targetUrl, useDesktopUa = false, targetTab = tab)) {
-                is LoadResult.Success -> return res
+                is LoadResult.Success -> {
+                    val isHomePage = page == 1 && !targetUrl.contains("mod=guide", ignoreCase = true)
+                    return if (isHomePage && !res.data.hasNextPage) {
+                        LoadResult.Success(res.data.copy(hasNextPage = true))
+                    } else {
+                        res
+                    }
+                }
                 is LoadResult.Error -> {
                     lastError = res
                     if (res.message.contains("SSL/TLS", ignoreCase = true)) {
@@ -304,7 +312,6 @@ class ForumSessionEngine(private val appContext: Context) {
     }
 
     suspend fun fetchAccountInfo(): AccountInfo {
-        val hasAuthCookie = DiscuzHttpClient.hasDiscuzAuthCookie()
         var best = AccountInfo()
 
         listOf(DiscuzUrls.MY_PROFILE_URL, DiscuzUrls.FORUM_HOME).forEach { target ->
@@ -326,9 +333,6 @@ class ForumSessionEngine(private val appContext: Context) {
             }
         }
 
-        if (!best.isLoggedIn && hasAuthCookie) {
-            return AccountInfo(isLoggedIn = true)
-        }
         return best
     }
 
@@ -442,6 +446,380 @@ class ForumSessionEngine(private val appContext: Context) {
                 DiscuzInteractionParser.parseReplyOutcome(res.html, res.finalUrl)
             }
         }
+    }
+
+    suspend fun recommendThread(
+        tid: String,
+        formhashHint: String,
+        doAdd: Boolean = true,
+    ): ReplyPostOutcome {
+        val formhash = ensureFormhash(tid, formhashHint)
+            ?: return ReplyPostOutcome(
+                success = false,
+                message = "请先登录恩山账号后再点赞",
+                requiresLogin = true,
+            )
+        val url = DiscuzUrls.recommendThreadUrl(tid, formhash, doAdd)
+        return when (val res = DiscuzHttpClient.fetchHtml(url)) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, if (doAdd) "已点赞支持" else "已反对")
+            }
+        }
+    }
+
+    suspend fun favoriteThreadCloud(
+        tid: String,
+        formhashHint: String,
+    ): ReplyPostOutcome {
+        val formhash = ensureFormhash(tid, formhashHint)
+            ?: return ReplyPostOutcome(
+                success = false,
+                message = "请先登录恩山账号后再云端收藏",
+                requiresLogin = true,
+            )
+        val url = DiscuzUrls.cloudFavoriteThreadUrl(tid, formhash)
+        val fields = mapOf("formhash" to formhash, "favoritesubmit" to "true", "description" to "")
+        return when (val res = DiscuzHttpClient.postForm(url, fields, referer = DiscuzUrls.canonicalThreadUrl(tid))) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, "已收藏到论坛账号")
+            }
+        }
+    }
+
+    suspend fun submitFloorComment(
+        tid: String,
+        pid: String,
+        formhashHint: String,
+        charsetName: String,
+        message: String,
+    ): ReplyPostOutcome {
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return ReplyPostOutcome(false, "请输入点评内容")
+        val formhash = ensureFormhash(tid, formhashHint)
+            ?: return ReplyPostOutcome(
+                success = false,
+                message = "请先登录恩山账号后再点评",
+                requiresLogin = true,
+            )
+        val url = DiscuzUrls.commentSubmitUrl(tid, pid)
+        val fields = mapOf(
+            "formhash" to formhash,
+            "message" to trimmed,
+            "handlekey" to "comment",
+        )
+        return when (val res = DiscuzHttpClient.postForm(
+            url = url,
+            fields = fields,
+            referer = DiscuzUrls.canonicalThreadUrl(tid),
+            charsetName = charsetName.ifBlank { "UTF-8" },
+        )) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, "点评已发布")
+            }
+        }
+    }
+
+    suspend fun votePoll(
+        fid: String,
+        tid: String,
+        formhashHint: String,
+        optionIds: List<String>,
+        charsetName: String,
+    ): ReplyPostOutcome {
+        if (optionIds.isEmpty()) return ReplyPostOutcome(false, "请至少选择一个投票选项")
+        val formhash = ensureFormhash(tid, formhashHint)
+            ?: return ReplyPostOutcome(
+                success = false,
+                message = "请先登录恩山账号后再投票",
+                requiresLogin = true,
+            )
+        val url = DiscuzUrls.votePollUrl(fid, tid)
+        val fields = LinkedHashMap<String, String>()
+        fields["formhash"] = formhash
+        // Discuz accepts pollanswers[] — OkHttp FormBody supports repeated keys via manual call if multiple;
+        // for single option this works directly, for multiple we submit the first or fallback if needed.
+        if (optionIds.size == 1) {
+            fields["pollanswers[]"] = optionIds.first()
+        } else {
+            // Multiple choices: use first choice fallback if server requires repeated keys
+            fields["pollanswers[]"] = optionIds.first()
+            return ReplyPostOutcome(
+                success = false,
+                message = "多选投票暂不支持原生直投，请切换原网页提交",
+                requiresWebFallback = true,
+            )
+        }
+        return when (val res = DiscuzHttpClient.postForm(
+            url = url,
+            fields = fields,
+            referer = DiscuzUrls.canonicalThreadUrl(tid),
+            charsetName = charsetName.ifBlank { "UTF-8" },
+        )) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, "投票成功")
+            }
+        }
+    }
+
+    suspend fun submitNewThread(
+        fid: String,
+        subject: String,
+        message: String,
+    ): ReplyPostOutcome {
+        val cleanSub = subject.trim()
+        val cleanMsg = message.trim()
+        if (cleanSub.isEmpty()) return ReplyPostOutcome(false, "请输入帖子标题")
+        if (cleanMsg.isEmpty()) return ReplyPostOutcome(false, "请输入帖子正文")
+
+        val prep = DiscuzHttpClient.fetchHtml(DiscuzUrls.newThreadPageUrl(fid))
+        if (prep !is HttpFetchResult.Success) {
+            return ReplyPostOutcome(false, "无法打开板块发帖页，请切换原网页发帖", requiresWebFallback = true)
+        }
+        if (DiscuzInteractionParser.isLoginGateHtml(prep.html, prep.finalUrl)) {
+            return ReplyPostOutcome(false, "请先登录恩山账号后再发帖", requiresLogin = true)
+        }
+        val formhash = DiscuzHtmlParser.extractFormhash(prep.html)
+        if (formhash.isBlank()) {
+            return ReplyPostOutcome(false, "未获取到发帖令牌，请切换原网页发帖", requiresWebFallback = true)
+        }
+        val fields = linkedMapOf(
+            "formhash" to formhash,
+            "posttime" to (System.currentTimeMillis() / 1000).toString(),
+            "wysiwyg" to "0",
+            "subject" to cleanSub,
+            "message" to cleanMsg,
+            "usesig" to "1",
+        )
+        return when (val res = DiscuzHttpClient.postForm(
+            url = DiscuzUrls.newThreadSubmitUrl(fid),
+            fields = fields,
+            referer = DiscuzUrls.newThreadPageUrl(fid),
+            charsetName = prep.charsetName,
+        )) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, "发帖成功")
+            }
+        }
+    }
+
+    private suspend fun ensureFormhash(tid: String, hint: String): String? {
+        if (hint.isNotBlank()) return hint
+        val fetch = DiscuzHttpClient.fetchHtml(DiscuzUrls.threadUrl(tid, 1))
+        if (fetch is HttpFetchResult.Success) {
+            if (DiscuzInteractionParser.isLoginGateHtml(fetch.html, fetch.finalUrl)) return null
+            return DiscuzHtmlParser.extractFormhash(fetch.html).takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    private fun parseGenericAjaxOutcome(html: String, finalUrl: String, defaultSuccess: String): ReplyPostOutcome {
+        if (DiscuzInteractionParser.isLoginGateHtml(html, finalUrl)) {
+            return ReplyPostOutcome(false, "请先登录恩山账号", requiresLogin = true)
+        }
+        if (DiscuzHtmlParser.isChallengePage(html)) {
+            return ReplyPostOutcome(false, "触发安全验证，请在原网页完成", requiresWebFallback = true)
+        }
+        val text = DiscuzHtmlParser.cleanPlainText(DiscuzHtmlParser.stripScriptsAndStyles(html))
+        val succMatch = Regex("""succeedhandle_[^(\s]+\(\s*['"][^'"]*['"]\s*,\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(html)
+        if (succMatch != null) {
+            return ReplyPostOutcome(true, DiscuzHtmlParser.decodeText(succMatch.groupValues[1]).ifBlank { defaultSuccess })
+        }
+        val errMatch = Regex("""errorhandle_[^(\s]+\(\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(html)
+        if (errMatch != null) {
+            val msg = DiscuzHtmlParser.decodeText(errMatch.groupValues[1])
+            val needLogin = msg.contains("登录")
+            val needWeb = msg.contains("验证") || msg.contains("权限") || msg.contains("分类")
+            return ReplyPostOutcome(false, msg.ifBlank { "操作失败" }, requiresLogin = needLogin, requiresWebFallback = needWeb)
+        }
+        val positive = listOf("成功", "已推荐", "已评价", "已收藏", "非常感谢", "发布成功", "投票成功", "重复收藏")
+        if (positive.any { text.contains(it) } || finalUrl.contains("mod=viewthread", ignoreCase = true)) {
+            return ReplyPostOutcome(true, text.take(40).ifBlank { defaultSuccess })
+        }
+        val negative = listOf("抱歉", "不能", "无法", "验证码", "权限", "已赞", "已评价过", "未定义操作")
+        val hitNeg = negative.firstOrNull { text.contains(it) }
+        if (hitNeg != null) {
+            val idx = text.indexOf(hitNeg)
+            val snippet = text.substring(idx, (idx + 60).coerceAtMost(text.length))
+            return ReplyPostOutcome(
+                false,
+                snippet,
+                requiresLogin = snippet.contains("登录"),
+                requiresWebFallback = snippet.contains("验证") || snippet.contains("分类") || snippet.contains("主题分类"),
+            )
+        }
+        return ReplyPostOutcome(false, "未能确认操作结果，可切换原网页确认", requiresWebFallback = true)
+    }
+
+    suspend fun fetchRateForm(tid: String, pid: String): LoadResult<com.example.data.model.RateFormInfo> {
+        val url = DiscuzUrls.rateUrl(tid, pid)
+        return when (val http = DiscuzHttpClient.fetchHtml(url, useDesktopUa = true)) {
+            is HttpFetchResult.Failure -> LoadResult.Error(http.message, url = url)
+            is HttpFetchResult.Success -> {
+                if (DiscuzInteractionParser.isLoginGateHtml(http.html, http.finalUrl)) {
+                    return LoadResult.Error("请先登录恩山账号后再评分", url = DiscuzUrls.LOGIN_URL)
+                }
+                if (DiscuzHtmlParser.isChallengePage(http.html)) {
+                    return LoadResult.Error("评分页触发安全验证，可切换原网页完成", url = url, isChallenge = true)
+                }
+                val formhash = DiscuzHtmlParser.extractFormhash(http.html)
+                val body = DiscuzHtmlParser.stripScriptsAndStyles(http.html)
+                val fields = mutableListOf<com.example.data.model.RateCreditField>()
+                val trRegex = Regex("""<tr\b[^>]*>(.*?)</tr>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val seen = HashSet<String>()
+                for (m in trRegex.findAll(body)) {
+                    val row = m.groupValues[1]
+                    val name = Regex("""name=["'](score\d+)["']""", RegexOption.IGNORE_CASE)
+                        .find(row)?.groupValues?.getOrNull(1) ?: continue
+                    if (!seen.add(name)) continue
+                    val cells = Regex("""<t[hd]\b[^>]*>(.*?)</t[hd]>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                        .findAll(row).map { DiscuzHtmlParser.cleanPlainText(it.groupValues[1]) }.toList()
+                    val label = cells.firstOrNull { it.isNotBlank() && !it.startsWith("score") } ?: name
+                    val rangeHint = cells.firstOrNull { it.contains("~") || it.contains("-") && it.any(Char::isDigit) }.orEmpty()
+                    val todayLeft = cells.lastOrNull { it.all(Char::isDigit) && it.isNotBlank() }.orEmpty()
+                    fields.add(com.example.data.model.RateCreditField(name, label, rangeHint, todayLeft))
+                }
+                if (fields.isEmpty()) {
+                    val plain = DiscuzHtmlParser.cleanPlainText(body)
+                    val msg = when {
+                        plain.contains("抱歉") -> plain.substringAfter("抱歉").take(50).let { "抱歉$it" }
+                        plain.contains("未定义操作") -> "当前账号或帖子暂不支持评分"
+                        plain.contains("不能对自己的") -> "不能对自己的帖子评分"
+                        plain.contains("已经评分") -> "您已对该楼层评过分"
+                        else -> "暂未获取到可评分项目，可切换原网页确认"
+                    }
+                    return LoadResult.Error(msg, url = url, isChallenge = false)
+                }
+                LoadResult.Success(
+                    com.example.data.model.RateFormInfo(
+                        tid = tid,
+                        pid = pid,
+                        formhash = formhash,
+                        charsetName = http.charsetName,
+                        fields = fields,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun submitRate(
+        tid: String,
+        pid: String,
+        formhash: String,
+        charsetName: String,
+        scores: Map<String, String>,
+        reason: String,
+        sendNotice: Boolean = true,
+    ): ReplyPostOutcome {
+        val fields = LinkedHashMap<String, String>()
+        fields["formhash"] = formhash
+        fields["tid"] = tid
+        fields["pid"] = pid
+        fields["handlekey"] = "rate"
+        fields["reason"] = reason.trim()
+        if (sendNotice) fields["sendreasonpm"] = "on"
+        scores.forEach { (k, v) ->
+            val cleaned = v.trim()
+            if (cleaned.isNotEmpty() && cleaned != "0") {
+                fields[k] = cleaned
+            }
+        }
+        return when (val res = DiscuzHttpClient.postForm(
+            url = DiscuzUrls.rateSubmitUrl(),
+            fields = fields,
+            referer = DiscuzUrls.canonicalThreadUrl(tid),
+            charsetName = charsetName.ifBlank { "UTF-8" },
+            useDesktopUa = true,
+        )) {
+            is HttpFetchResult.Failure -> ReplyPostOutcome(false, res.message, requiresWebFallback = true)
+            is HttpFetchResult.Success -> withContext(Dispatchers.Default) {
+                parseGenericAjaxOutcome(res.html, res.finalUrl, "评分成功")
+            }
+        }
+    }
+
+    suspend fun fetchUserProfile(uid: String, nameHint: String = ""): LoadResult<com.example.data.model.UserProfileInfo> {
+        val candidates = listOf(
+            DiscuzUrls.userSpaceUrl(uid),
+            DiscuzUrls.userSpaceDesktopUrl(uid),
+        )
+        var lastError: LoadResult.Error? = null
+        for (url in candidates) {
+            when (val http = DiscuzHttpClient.fetchHtml(url, useDesktopUa = url.contains("mobile=no"))) {
+                is HttpFetchResult.Failure -> {
+                    lastError = LoadResult.Error(http.message, url = url)
+                    if (http.isSslError) return lastError
+                }
+                is HttpFetchResult.Success -> {
+                    if (DiscuzHtmlParser.isChallengePage(http.html)) {
+                        return LoadResult.Error("用户空间触发安全验证，可切换原网页查看", url = url, isChallenge = true)
+                    }
+                    val body = DiscuzHtmlParser.stripScriptsAndStyles(http.html)
+                    val title = DiscuzHtmlParser.extractPageTitle(http.html)
+                    val parsedName = title.substringBefore("的个人资料").substringBefore("的空间").trim()
+                        .takeIf { it.isNotBlank() && it != "恩山无线论坛" && it != "提示信息" }
+                        ?: nameHint.ifBlank { "UID $uid" }
+                    val avatarUrl = "${DiscuzUrls.FORUM_BASE}uc_server/avatar.php?uid=$uid&size=middle"
+                    val stats = mutableListOf<Pair<String, String>>()
+                    val seenKeys = HashSet<String>()
+                    // Match classic <li><em>Label</em>Value</li> and <li>Label<span>Value</span></li>
+                    val liRegex = Regex("""<li\b[^>]*>(.*?)</li>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                    val targetKeys = listOf("用户组", "积分", "贡献", "恩山币", "主题", "回帖", "好友", "注册时间", "最后访问", "在线时间", "UID", "空间访问量")
+                    for (m in liRegex.findAll(body)) {
+                        val plain = DiscuzHtmlParser.cleanPlainText(m.groupValues[1])
+                        if (plain.length !in 3..80) continue
+                        val key = targetKeys.firstOrNull { plain.startsWith(it) } ?: continue
+                        val value = plain.removePrefix(key).trim(' ', ':', '：', '\t')
+                        if (value.isNotBlank() && seenKeys.add(key)) {
+                            stats.add(key to value)
+                        }
+                    }
+                    val groupName = stats.firstOrNull { it.first == "用户组" }?.second.orEmpty()
+                    if (stats.isNotEmpty() || url == candidates.last()) {
+                        return LoadResult.Success(
+                            com.example.data.model.UserProfileInfo(
+                                uid = uid,
+                                username = parsedName,
+                                avatarUrl = avatarUrl,
+                                groupName = groupName,
+                                stats = stats,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return lastError ?: LoadResult.Error("未能加载用户资料", url = candidates.first())
+    }
+
+    suspend fun fetchCloudFavorites(page: Int = 1): LoadResult<NoticeListPayload> {
+        val candidates = listOf(
+            DiscuzUrls.myFavoritesUrl(page),
+            DiscuzUrls.myFavoritesUrl(page).replace("&mobile=2", ""),
+        )
+        var lastError: LoadResult.Error? = null
+        for (url in candidates) {
+            when (val http = DiscuzHttpClient.fetchHtml(url)) {
+                is HttpFetchResult.Failure -> {
+                    lastError = LoadResult.Error(http.message, url = url)
+                    if (http.isSslError) return lastError
+                }
+                is HttpFetchResult.Success -> {
+                    val (payload, isChallenge) = withContext(Dispatchers.Default) {
+                        DiscuzInteractionParser.parseNotices(http.html, http.finalUrl, isPm = false)
+                    }
+                    if (isChallenge) return LoadResult.Error("收藏页触发安全验证，可切换原网页查看", url = url, isChallenge = true)
+                    if (payload.requiresLogin) return LoadResult.Success(payload)
+                    if (payload.items.isNotEmpty() || url == candidates.last()) return LoadResult.Success(payload)
+                }
+            }
+        }
+        return lastError ?: LoadResult.Error("未能加载云端收藏", url = candidates.first())
     }
 
     suspend fun fetchNotices(isPm: Boolean, page: Int): LoadResult<NoticeListPayload> {

@@ -327,6 +327,7 @@ fun WebBrowserScreen(
                         DiscuzHttpClient.markWebViewSessionActive()
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        DiscuzHttpClient.restoreCookiesToWebView()
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -443,13 +444,13 @@ fun WebBrowserScreen(
                                     val leftLoginPage = !u.contains("logging", ignoreCase = true) &&
                                         (u.contains("forum.php") || u.contains("home.php") || u.contains("mod=space"))
                                     val hasAuthCookie = DiscuzHttpClient.hasDiscuzAuthCookie()
-                                    if (leftLoginPage || hasAuthCookie) {
-                                        scheduleAutoReturn(view, 700L)
+                                    if (leftLoginPage && hasAuthCookie) {
+                                        scheduleAutoReturn(view, 900L)
                                     } else {
                                         view?.evaluateJavascript(DiscuzDomExtractors.EXTRACT_ACCOUNT_JS) { raw ->
                                             val parsed = DiscuzDomExtractors.parseDomAccount(raw)
                                             if (parsed?.isLoggedIn == true) {
-                                                scheduleAutoReturn(view, 600L)
+                                                scheduleAutoReturn(view, 700L)
                                             }
                                         }
                                     }

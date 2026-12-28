@@ -4,10 +4,10 @@
     <string name="nav_boards">板块</string>
     <string name="nav_library">收藏</string>
     <string name="nav_profile">我的</string>
-    <string name="tab_hot">热门</string>
-    <string name="tab_new">最新</string>
-    <string name="tab_digest">精华</string>
-    <string name="tab_latest_reply">回复</string>
+    <string name="tab_hot">论坛热帖</string>
+    <string name="tab_new">最新主题</string>
+    <string name="tab_digest">精华帖子</string>
+    <string name="tab_latest_reply">最新回复</string>
     <string name="action_search">搜索</string>
     <string name="action_refresh">刷新</string>
     <string name="action_back">返回</string>
